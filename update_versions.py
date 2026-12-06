@@ -397,7 +397,11 @@ def write_summary(rows, dry_run):
         f.write(f"## Component versions{' (dry run)' if dry_run else ''}\n\n")
         f.write("| File | Image | Current | Result |\n|---|---|---|---|\n")
         for compose_file, name, tag, result in rows:
-            f.write(f"| `{compose_file}` | `{name}` | `{tag}` | {result} |\n")
+            safe_file = neutralize_mentions(compose_file, "zwsp")
+            safe_name = neutralize_mentions(name, "zwsp")
+            safe_tag = neutralize_mentions(tag, "zwsp")
+            safe_result = neutralize_mentions(result, "zwsp")
+            f.write(f"| `{safe_file}` | `{safe_name}` | `{safe_tag}` | {safe_result} |\n")
 
 
 def main(argv=None):
