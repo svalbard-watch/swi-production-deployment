@@ -34,6 +34,11 @@ MAX_NOTES_TOTAL = 60000
 
 TAG_RE = re.compile(r"^(?P<prefix>\D*)(?P<num>\d+(?:\.\d+)*)(?P<suffix>.*)$")
 
+# Matches @username or @org/team when not preceded by word/email/backtick characters
+MENTION_RE = re.compile(
+    r"(?<![A-Za-z0-9_`./-])@([A-Za-z0-9](?:[A-Za-z0-9-]{0,38}))(?:/([A-Za-z0-9._-]+))?"
+)
+
 
 # --------------------------------------------------------------------------- tags
 
@@ -218,8 +223,28 @@ def releases_between(releases, old_version, new_version):
     return [r for _, r in picked]
 
 
+def neutralize_mentions(text: str, mode: str = "code") -> str:
+    """Prevent GitHub from pinging/notifying @users or @orgs/teams in Markdown text."""
+    if not text:
+        return text
+
+    def _replace(match: re.Match) -> str:
+        user = match.group(1)
+        team = match.group(2)
+        handle = f"@{user}/{team}" if team else f"@{user}"
+        if mode == "zwsp":
+            return f"@\u200b{user}/{team}" if team else f"@\u200b{user}"
+        if mode == "plain":
+            return f"{user}/{team}" if team else user
+        # Default "code": prevents GitHub notifications and keeps formatting clean
+        return f"`{handle}`"
+
+    return MENTION_RE.sub(_replace, text)
+
+
 def render_notes(change, config):
     """Markdown 'What changed' block for one change (PR body / commit summary)."""
+    neutralize_mode = config.get("mention_neutralize_mode", "code")
     lines = [f"### `{change['name']}` `{change['old']}` → `{change['new']}`", ""]
     if change["kind"] == "internal":
         lines.append(f"Release notes: {change['notes_url']}")
@@ -246,9 +271,15 @@ def render_notes(change, config):
 
     lines.append(f"Upstream releases from https://github.com/{repo}/releases:")
     for release in releases[:MAX_NOTES_RELEASES]:
-        body = (release.get("body") or "").strip()
+        body = neutralize_mentions((release.get("body") or "").strip(), neutralize_mode)
         if len(body) > MAX_NOTES_BODY:
-            body = body[:MAX_NOTES_BODY].rstrip() + "\n\n_… truncated, see the release page._"
+            truncated = body[:MAX_NOTES_BODY].rstrip()
+            tail_match = re.search(
+                r"(?is)(?:^|\n)#+\s*(?:contributors|thanks|authors|acknowledgements?)\b.*",
+                body[MAX_NOTES_BODY:],
+            )
+            tail = f"\n\n{neutralize_mentions(tail_match.group(0).strip(), neutralize_mode)}" if tail_match else ""
+            body = f"{truncated}\n\n_… truncated, see the release page._{tail}"
         lines += [
             "",
             f"<details><summary><b>{release['tag_name']}</b> ({release.get('published_at', '')[:10]})</summary>",
@@ -261,7 +292,7 @@ def render_notes(change, config):
         ]
     if len(releases) > MAX_NOTES_RELEASES:
         rest = ", ".join(f"[{r['tag_name']}]({r['html_url']})" for r in releases[MAX_NOTES_RELEASES:])
-        lines += ["", f"Older releases in this range: {rest}"]
+        lines += ["", f"Older releases in this range: {neutralize_mentions(rest, neutralize_mode)}"]
     return "\n".join(lines)
 
 
