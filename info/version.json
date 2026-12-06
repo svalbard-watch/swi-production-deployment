@@ -18,7 +18,7 @@
     },
     "swi-metobs-backend": {
       "url": "https://github.com/svalbard-watch/swi-metobs-backend",
-      "version": "3.5.0"
+      "version": "3.4.0"
     },
     "swi-titiller": {
       "url": "https://github.com/svalbard-watch/swi-titiller",

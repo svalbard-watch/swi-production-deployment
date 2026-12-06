@@ -198,7 +198,7 @@ services:
     # merged. Once it merges and a new image is released, switch this healthcheck to
     # /ready so Swarm's start-first rolling update actually gates on real readiness
     # instead of bare liveness.
-    image: ghcr.io/svalbard-watch/swi-metobs-backend:3.5.0
+    image: ghcr.io/svalbard-watch/swi-metobs-backend:3.4.0
     cap_drop: [ALL]
     read_only: true
     volumes:
