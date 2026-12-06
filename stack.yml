@@ -46,7 +46,7 @@ services:
   # ── shared ──────────────────────────────────────────────────────────────
 
   redis:
-    image: redis:8.10-alpine
+    image: redis:8.12-alpine
     # The wrapper command below replaces the image's own switch to the redis user, so run as it
     # explicitly. The ACL file (it holds the password) is written to a private RAM /tmp.
     user: redis
