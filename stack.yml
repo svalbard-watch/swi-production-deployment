@@ -81,7 +81,7 @@ services:
   # MapProxy WMTS server, plus the sea-ice and avalanche cron caching jobs it depends on.
 
   mapproxy-server:
-    image: ghcr.io/svalbard-watch/swi-mapproxy:trixie-p3.13-mp7.0.0-0.0.20
+    image: ghcr.io/svalbard-watch/swi-mapproxy:trixie-p3.13-mp7.0.0-0.0.21
     cap_drop: [ALL]
     volumes:
       - map-data:/mapproxy/data
@@ -152,7 +152,7 @@ services:
   # unhealthy, and Swarm then replaces it (which ends the stuck job). With 0 (or unset) any
   # overlapping start is unhealthy. See https://github.com/svalbard-watch/swi-cron-base
   CRON_seaice_cache:
-    image: ghcr.io/svalbard-watch/swi-mapcache-seaice:0.3.0
+    image: ghcr.io/svalbard-watch/swi-mapcache-seaice:0.3.1
     cap_drop: [ALL]
     deploy:
       labels:
@@ -198,7 +198,7 @@ services:
     # merged. Once it merges and a new image is released, switch this healthcheck to
     # /ready so Swarm's start-first rolling update actually gates on real readiness
     # instead of bare liveness.
-    image: ghcr.io/svalbard-watch/swi-metobs-backend:3.6.0
+    image: ghcr.io/svalbard-watch/swi-metobs-backend:3.6.2
     cap_drop: [ALL]
     read_only: true
     volumes:
@@ -265,7 +265,7 @@ services:
       - internal
 
   met-tilling-api:
-    image: ghcr.io/svalbard-watch/swi-titiller:0.1.1
+    image: ghcr.io/svalbard-watch/swi-titiller:0.1.2
     cap_drop: [ALL]
     read_only: true
     volumes:
@@ -405,7 +405,7 @@ services:
   # TODO: add a monitoring/heartbeat ping once the cache run completes, matching the
   # SWI_SEAICE_MONITORING_ENDPOINT / SWI_AVALANCHE_MONITORING_ENDPOINT pattern above.
   CRON_metobs_cache:
-    image: ghcr.io/svalbard-watch/swi-metobs-caching:0.3.0
+    image: ghcr.io/svalbard-watch/swi-metobs-caching:0.3.1
     cap_drop: [ALL]
     deploy:
       labels:
@@ -442,7 +442,7 @@ services:
   # ── elevation-service ───────────────────────────────────────────────────
 
   elevation_api:
-    image: ghcr.io/svalbard-watch/swi-elevationapi:1.0.2
+    image: ghcr.io/svalbard-watch/swi-elevationapi:1.0.3
     # nginx+uwsgi+supervisor: the master starts as root to drop to an unprivileged
     # user, so keep only those capabilities (port 5000 is unprivileged, so no
     # NET_BIND_SERVICE). read_only is intentionally NOT set: the upstream Open Topo
