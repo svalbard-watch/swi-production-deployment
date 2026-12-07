@@ -105,10 +105,12 @@ jobs:
       - name: Lint the stack file and run the unit tests
         # stack.yml is deployed with `docker stack deploy`: Compose-only keys (restart,
         # depends_on, pre_start, container-level labels, ...) would be ignored or rejected there.
+        # pytest also runs the plain test functions that `unittest discover` skipped, and
+        # fails below the coverage floor in .coveragerc.
         run: |
-          python3 -m pip install --quiet pyyaml
+          python3 -m pip install --quiet pyyaml pytest pytest-cov
           python3 scripts/lint_stack.py stack.yml
-          python3 -m unittest discover -s tests -v
+          python3 -m pytest
 
       - name: Validate stack file
         # `docker stack deploy` does not read .env itself (Dokploy injects the variables in
