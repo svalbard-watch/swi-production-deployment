@@ -14,7 +14,7 @@
     },
     "swi-avalanche-caching": {
       "url": "https://github.com/svalbard-watch/swi-avalanche-caching",
-      "version": "0.3.0"
+      "version": "0.3.1"
     },
     "swi-metobs-backend": {
       "url": "https://github.com/svalbard-watch/swi-metobs-backend",
