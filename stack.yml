@@ -265,7 +265,7 @@ services:
       - internal
 
   met-tilling-api:
-    image: ghcr.io/svalbard-watch/swi-titiller:0.1.2
+    image: ghcr.io/svalbard-watch/swi-titiller:0.1.5
     cap_drop: [ALL]
     read_only: true
     volumes:

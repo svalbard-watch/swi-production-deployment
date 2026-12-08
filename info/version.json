@@ -1,7 +1,7 @@
 {
   "release": "3.0.0",
   "release_name": "PleaseSuggestArticAnimalsNames",
-  "release_date": "2026-12-07",
+  "release_date": "2026-12-08",
   "prerelease_type": null,
   "components": {
     "swi-mapproxy": {
@@ -22,7 +22,7 @@
     },
     "swi-titiller": {
       "url": "https://github.com/svalbard-watch/swi-titiller",
-      "version": "0.1.2"
+      "version": "0.1.5"
     },
     "swi-metobs-caching": {
       "url": "https://github.com/svalbard-watch/swi-metobs-caching",
