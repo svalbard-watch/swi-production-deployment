@@ -152,7 +152,7 @@ services:
   # unhealthy, and Swarm then replaces it (which ends the stuck job). With 0 (or unset) any
   # overlapping start is unhealthy. See https://github.com/svalbard-watch/swi-cron-base
   CRON_seaice_cache:
-    image: ghcr.io/svalbard-watch/swi-mapcache-seaice:0.3.1
+    image: ghcr.io/svalbard-watch/swi-mapcache-seaice:0.3.2
     cap_drop: [ALL]
     deploy:
       labels:
@@ -405,7 +405,7 @@ services:
   # TODO: add a monitoring/heartbeat ping once the cache run completes, matching the
   # SWI_SEAICE_MONITORING_ENDPOINT / SWI_AVALANCHE_MONITORING_ENDPOINT pattern above.
   CRON_metobs_cache:
-    image: ghcr.io/svalbard-watch/swi-metobs-caching:0.3.1
+    image: ghcr.io/svalbard-watch/swi-metobs-caching:0.3.2
     cap_drop: [ALL]
     deploy:
       labels:
@@ -426,7 +426,7 @@ services:
   # via a Dokploy Schedule, same DOCKER_CRON stay-alive pattern as above.
   # TODO: add a monitoring/heartbeat ping once the cache run completes.
   CRON_AAforecast_cache:
-    image: ghcr.io/svalbard-watch/swi-aromearctic-caching:0.2.0
+    image: ghcr.io/svalbard-watch/swi-aromearctic-caching:0.2.1
     cap_drop: [ALL]
     deploy:
       labels:
