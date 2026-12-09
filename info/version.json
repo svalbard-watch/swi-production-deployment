@@ -18,11 +18,11 @@
     },
     "swi-metobs-backend": {
       "url": "https://github.com/svalbard-watch/swi-metobs-backend",
-      "version": "3.6.2"
+      "version": "3.6.3"
     },
     "swi-titiller": {
       "url": "https://github.com/svalbard-watch/swi-titiller",
-      "version": "0.1.5"
+      "version": "0.1.6"
     },
     "swi-metobs-caching": {
       "url": "https://github.com/svalbard-watch/swi-metobs-caching",
@@ -34,7 +34,7 @@
     },
     "swi-elevationapi": {
       "url": "https://github.com/svalbard-watch/swi-elevationapi",
-      "version": "1.0.3"
+      "version": "1.0.4"
     },
     "swi-frontend": {
       "url": "https://github.com/svalbard-watch/swi-frontend",
