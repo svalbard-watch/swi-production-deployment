@@ -240,7 +240,12 @@ Then, against the newest `staging/*` branch:
   - the pre-prod promotion PR is then (re)opened right away
 - **Third-party images** (`redis`, and `traefik` in `traefik-testing/`):
   - one PR each, from a `deps/<image>` branch, with the upstream release notes in its body
-  - never merged automatically; a newer upstream version refreshes the same PR
+  - opened and pushed by the `polar-night-shift` App, so the smoke test and the image scan
+    run on it (a PR made with `GITHUB_TOKEN` starts no workflow)
+  - labelled `semver:major`, `semver:minor` or `semver:patch`, from the first numeric part
+    of the tag that changed
+  - never merged automatically: a person approves it by merging, and only then does the
+    image enter the release cycle. A newer upstream version refreshes the same PR.
 
 `.github/version-updater.yml` controls per-image behaviour:
 
