@@ -9,7 +9,11 @@ name: Update component versions
 #   staging to pre-prod stays the human gate (ensure-preprod-pr.yml).
 # - third-party images (redis, traefik, ...): one PR per image into that staging
 #   branch, from a deps/<image> branch, with the upstream release notes in the body.
-#   Never committed directly. Refreshed in place on later runs, not duplicated.
+#   Never committed directly and never auto-merged: a person approves (merges) each
+#   one before it enters the release cycle. The polar-night-shift App pushes the
+#   branch and opens the PR, so the PR gates (smoke test, image scan) run on it -
+#   a GITHUB_TOKEN-opened PR starts no workflow. Each PR carries a semver:major,
+#   semver:minor or semver:patch label. Refreshed in place on later runs, not duplicated.
 #
 # Image tags to skip or special-case: .github/version-updater.yml.
 
@@ -122,16 +126,40 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: gh workflow run ensure-preprod-pr.yml --ref main
 
+      - name: Get an App token for the third-party bump PRs
+        if: steps.staging.outputs.branch != '' && !inputs.dry_run && steps.check.outputs.external != '[]'
+        id: app
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          client-id: ${{ vars.SWI_APP_CLIENT_ID }}
+          private-key: ${{ secrets.SWI_APP_PRIVATE_KEY }}
+          repositories: ${{ github.event.repository.name }}
+          permission-contents: write
+          permission-pull-requests: write
+          permission-issues: write
+
       - name: Open or refresh third-party bump PRs
         if: steps.staging.outputs.branch != '' && !inputs.dry_run && steps.check.outputs.external != '[]'
         env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          # The App opens the PRs and pushes their branches: a GITHUB_TOKEN-made PR
+          # would start no workflow, so the smoke test and the image scan would never run.
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+          APP_TOKEN: ${{ steps.app.outputs.token }}
+          # update_versions.py reads registries and upstream release notes with it.
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           STAGING: ${{ steps.staging.outputs.branch }}
           EXTERNAL: ${{ steps.check.outputs.external }}
         run: |
           git config --global user.name "github-actions"
           git config --global user.email "github-actions@github.com"
+
+          # One label per update type; a person reads it before approving.
+          gh label create "semver:major" --color B60205 --force \
+            --description "Major update: may break compatibility" >/dev/null
+          gh label create "semver:minor" --color FBCA04 --force \
+            --description "Minor update" >/dev/null
+          gh label create "semver:patch" --color 0E8A16 --force \
+            --description "Patch update" >/dev/null
 
           jq -r '.[]' <<< "$EXTERNAL" | while IFS= read -r name; do
             branch="deps/$(echo "$name" | tr '/:' '--')"
@@ -144,8 +172,10 @@ jobs:
               continue
             fi
             title=$(jq -r '"Bump \(.[0].name) \(.[0].old) → \(.[0].new)"' "$RUNNER_TEMP/change.json")
+            kind=$(jq -r '.[0].update_type' "$RUNNER_TEMP/change.json")
             {
               echo "Opened automatically by \`update-versions.yml\` - third-party images are never bumped without review."
+              echo "This is a **$kind** update. A person approves it by merging: it enters the release cycle only then."
               echo
               cat "$RUNNER_TEMP/body.md"
             } > "$RUNNER_TEMP/pr-body.md"
@@ -159,14 +189,26 @@ jobs:
                git diff --quiet "origin/$branch" HEAD; then
               echo "$name: $branch already up to date."
             else
-              git push --force origin "HEAD:refs/heads/$branch"
+              # As the App, not with checkout's GITHUB_TOKEN header (an empty value
+              # clears it), so the push starts the PR's workflows.
+              git -c "http.https://github.com/.extraheader=" push --force \
+                "https://x-access-token:${APP_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" \
+                "HEAD:refs/heads/$branch"
             fi
 
             existing=$(gh pr list --head "$branch" --base "$STAGING" --state open --json number --jq '.[0].number')
+            # The other two semver labels, dropped when an open PR changes update type.
+            stale=""
+            for other in major minor patch; do
+              [ "$other" = "$kind" ] || stale="${stale:+$stale,}semver:$other"
+            done
             if [ -n "$existing" ]; then
-              gh pr edit "$existing" --title "$title" --body-file "$RUNNER_TEMP/pr-body.md"
-              echo "$name: refreshed PR #$existing"
+              gh pr edit "$existing" --title "$title" --body-file "$RUNNER_TEMP/pr-body.md" \
+                --add-label "semver:$kind" --remove-label "$stale"
+              echo "$name: refreshed PR #$existing ($kind)"
             else
-              gh pr create --head "$branch" --base "$STAGING" --title "$title" --body-file "$RUNNER_TEMP/pr-body.md"
+              gh pr create --head "$branch" --base "$STAGING" --title "$title" \
+                --body-file "$RUNNER_TEMP/pr-body.md" --label "semver:$kind"
+              echo "$name: opened a PR ($kind)"
             fi
           done
