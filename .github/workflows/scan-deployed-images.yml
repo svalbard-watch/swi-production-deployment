@@ -10,13 +10,15 @@ name: Scan deployed images
 # PR. A fixable HIGH/CRITICAL finding in an enforced image fails the gate until a devops-team
 # member acknowledges it from the PR (/ignore, see pr-commands.yml); acknowledgements are per PR
 # and dated. Images with a current entry in .github/image-scan-exceptions.json are reported
-# but never fail. Runs on every promotion PR (no paths filter, like the smoke test) and daily.
+# but never fail. Runs on every promotion PR (no paths filter, like the smoke test) and daily,
+# and on the deps/<image> PRs into staging/** (third-party images), where it informs the
+# person who approves the bump: no ruleset on staging/*, so it does not block the merge.
 
 on:
   schedule:
     - cron: "30 4 * * *"
   pull_request:
-    branches: [pre-prod, main]
+    branches: [pre-prod, main, "staging/**"]
   workflow_dispatch: {}
 
 permissions:

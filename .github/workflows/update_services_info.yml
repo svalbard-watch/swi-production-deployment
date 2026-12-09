@@ -4,6 +4,10 @@ on:
   push:
     branches-ignore:
       - "main"
+      # The App pushes deps/<image> branches (update-versions.yml). A GITHUB_TOKEN info
+      # commit on top would leave the PR head without checks; the info is regenerated
+      # when the approved PR lands on staging.
+      - "deps/**"
 
 jobs:
   run-script:

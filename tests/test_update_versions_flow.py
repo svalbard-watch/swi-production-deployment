@@ -228,6 +228,12 @@ def test_notes_for_internal_images_link_the_release():
 
 def test_notes_without_a_notes_repo():
     assert "No `release_notes_repo` configured" in uv.render_notes(CHANGE, {})
+    assert "Update type" not in uv.render_notes(CHANGE, {})
+
+
+def test_notes_state_the_update_type():
+    notes = uv.render_notes({**CHANGE, "update_type": "major"}, {})
+    assert "\n\nUpdate type: **major**\n\n" in notes
 
 
 def test_notes_when_github_fails(monkeypatch):
@@ -364,9 +370,10 @@ def test_check_reports_every_image(registry):
         "https://github.com/svalbard-watch/swi-metobs-backend/releases/tag/3.1.0"
     )
     assert changes[1]["notes_url"] is None
+    assert [c["update_type"] for c in changes] == ["minor", "minor"]
     assert [r[3] for r in rows] == [
-        "→ 3.1.0 (commit)",
-        "→ 7.6-alpine (PR)",
+        "→ 3.1.0 (minor, commit)",
+        "→ 7.6-alpine (minor, PR)",
         "skipped: no plain tag",
         "up to date",
         "skipped: unrecognised tag",
@@ -423,7 +430,7 @@ def test_main_applies_and_reports(repo, capsys):
     assert "Release notes: https://github.com/svalbard-watch/swi-metobs-backend" in notes
     assert "<b>v7.6.0</b>" in notes
     assert "## Component versions\n" in (repo / "summary.md").read_text(encoding="utf-8")
-    assert "stack.yml: redis:7.4-alpine → 7.6-alpine (PR)" in capsys.readouterr().out
+    assert "stack.yml: redis:7.4-alpine → 7.6-alpine (minor, PR)" in capsys.readouterr().out
 
 
 def test_main_dry_run_edits_nothing(repo):
