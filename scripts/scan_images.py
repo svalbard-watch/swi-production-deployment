@@ -37,6 +37,9 @@ import os
 import re
 import sys
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import polar_voice  # noqa: E402
+
 IMAGE_LINE = re.compile(r"^\s*image:\s*(?P<image>[^\s#]+)\s*(?:#.*)?$")
 MAX_ROWS = 40
 GATE_MARKER = "<!-- swi-image-gate -->"
@@ -220,15 +223,22 @@ def replace_acks(comment_body, acks):
     marker = f"<!-- swi-acks: {encode_acks(acks)} -->"
     if ACKS_MARKER.search(comment_body or ""):
         return ACKS_MARKER.sub(lambda _: marker, comment_body)
-    return f"{GATE_MARKER}\n## ⏳ Image security gate: running\n\n{marker}\n"
+    return (
+        f"{GATE_MARKER}\n## ⏳ Image security gate: running\n\n"
+        "polar-night-shift is scanning the images. Grab a cocoa: this comment updates when it is done.\n\n"
+        f"{marker}\n"
+    )
 
 
 def render_comment(verdict, images, acks, today, run_url=""):
     blocked = sum(len(i["open"]) for i in images if i["status"] == "blocked")
     errors = [i["name"] for i in images if i["status"] == "error"]
     if verdict == "pass":
-        banner = "## ✅ Image security gate: passed"
-        sub = "Every image in `stack.yml` was scanned; no unacknowledged fixable HIGH/CRITICAL findings."
+        banner = "## ✅ Image security gate: passed, all clear on the ice"
+        sub = (
+            "polar-night-shift scanned every image in `stack.yml`: no unacknowledged fixable "
+            "HIGH/CRITICAL findings."
+        )
     else:
         banner = "## ❌ Image security gate: failed"
         parts = []
@@ -236,7 +246,11 @@ def render_comment(verdict, images, acks, today, run_url=""):
             parts.append(f"**{blocked}** unacknowledged fixable HIGH/CRITICAL finding(s)")
         if errors:
             parts.append("no scan report for " + ", ".join(f"`{n}`" for n in errors))
-        sub = "; ".join(parts) + "."
+        sub = (
+            "; ".join(parts) + ".\n\nNo panic, but no merge yet: the gate stopped this before it reached "
+            "anyone. Update the image upstream, or acknowledge a finding with `/ignore` (the exact "
+            "command is under each image below)."
+        )
     lines = [
         GATE_MARKER,
         banner,
@@ -272,7 +286,8 @@ def render_comment(verdict, images, acks, today, run_url=""):
                 lines.append(f"\n... and {len(item['open']) - MAX_ROWS} more.")
             lines += [
                 "",
-                "Acknowledge one finding, or the whole image (devops-team only), in a PR comment:",
+                "Acknowledge one finding, or the whole image (devops-team only), in a PR comment. "
+                "Several `/ignore` lines may go in one comment:",
                 "",
                 "```",
                 f"/ignore {item['name']} {item['open'][0][1]} <reason> until {example_date}",
@@ -288,6 +303,7 @@ def render_comment(verdict, images, acks, today, run_url=""):
             lines.append(f"| `{a['image']}` | {a['vuln']} | @{a['by']} | {a['until']} | {reason} |")
     if run_url:
         lines += ["", f"<sub>[Scan run]({run_url}). Acknowledgements are per PR and expire on their date.</sub>"]
+    lines += polar_voice.footer(f"{today}{verdict}", "playful" if verdict == "pass" else "steady")
     lines += ["", f"<!-- swi-acks: {encode_acks(acks)} -->"]
     return "\n".join(lines) + "\n"
 

@@ -2,7 +2,8 @@
 """Slash commands that maintainers write in a promotion PR comment.
 
   /ignore <image> <CVE-id | all> <reason> [until YYYY-MM-DD]
-      Acknowledge a finding (or every finding of an image) for this PR.
+      Acknowledge a finding (or every finding of an image) for this PR. A comment may hold
+      several /ignore lines: each is applied or refused on its own.
   /name <release name>
       Set release_name in info/version.json.
   /add-ref
@@ -61,6 +62,12 @@ FENCE = re.compile(r"```(?:bibtex|bib)?\s*\n(?P<code>.*?)```", re.DOTALL | re.IG
 
 class CommandError(Exception):
     """The command is invalid; the message is shown to the maintainer."""
+
+
+def command_lines(body, command):
+    """Every line of the comment that is this command."""
+    lines = [line.strip() for line in (body or "").replace("\r\n", "\n").split("\n")]
+    return [line for line in lines if line == command or line.startswith(command + " ")]
 
 
 def first_command(body):
@@ -344,10 +351,18 @@ def main(argv):
         if len(argv) == 4 and argv[1] == "ignore" and command == "/ignore":
             names = list(image_index(Path(argv[3]).read_text(encoding="utf-8")))
             acks = json.loads(Path(argv[2]).read_text(encoding="utf-8"))
-            acks, entry = add_ack(acks, line, names, os.environ["ACK_USER"], datetime.date.today())
-            Path(argv[2]).write_text(json.dumps(acks), encoding="utf-8")
-            print(f"Acknowledged `{entry['vuln']}` for `{entry['image']}` until {entry['until']}: {entry['reason']}")
-            return 0
+            lines = command_lines(body, "/ignore")
+            done, refused = [], []
+            for each in lines:
+                try:
+                    acks, entry = add_ack(acks, each, names, os.environ["ACK_USER"], datetime.date.today())
+                    done.append(f"Acknowledged `{entry['vuln']}` for `{entry['image']}` until {entry['until']}: {entry['reason']}")
+                except CommandError as error:
+                    refused.append(str(error) if len(lines) == 1 else f"Not done: `{each}`: {error}")
+            if done:
+                Path(argv[2]).write_text(json.dumps(acks), encoding="utf-8")
+            print("\n".join(done + refused))
+            return 0 if done else 3
         if len(argv) == 3 and argv[1] == "name" and command == "/name":
             old, new = set_release_name(argv[2], line)
             print(f"Release name set to **{new}** (was {old!r}).")

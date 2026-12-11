@@ -53,10 +53,22 @@ jobs:
             > staging_branches.txt
           cat staging_branches.txt
 
+      - name: App token (PRs and pushes by the App start CI without an approval)
+        id: app
+        if: steps.preprod.outputs.exists == 'true'
+        continue-on-error: true # without it, the built-in token is used (CI then waits for an approval)
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          client-id: ${{ vars.SWI_APP_CLIENT_ID }}
+          private-key: ${{ secrets.SWI_APP_PRIVATE_KEY }}
+          repositories: ${{ github.event.repository.name }}
+          permission-pull-requests: write
+          permission-contents: read
+
       - name: Open or update promotion PRs for each staging branch
         if: steps.preprod.outputs.exists == 'true'
         env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_TOKEN: ${{ steps.app.outputs.token || secrets.GITHUB_TOKEN }}
         run: |
           # pyyaml: scripts/promotion_summary.py imports update-info.py, which needs it.
           python3 -m pip install --quiet pyyaml

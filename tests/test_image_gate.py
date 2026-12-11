@@ -5,6 +5,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scripts"))
 
+import polar_voice  # noqa: E402
 from scan_images import (  # noqa: E402
     GATE_MARKER,
     decode_acks,
@@ -101,6 +102,14 @@ class CommentTest(unittest.TestCase):
         self.assertIn("/ignore a CVE-1 <reason> until 2026-12-06", body)
         self.assertIn("@alice", body)
         self.assertEqual(decode_acks(body), acks)
+        self.assertIn("Several `/ignore` lines may go in one comment", body)
+        self.assertIn(polar_voice.pick(f"{TODAY}fail", "steady"), body)
+
+    def test_passing_comment_is_cheerful(self):
+        body = render_comment("pass", [], [], TODAY)
+        self.assertIn("## ✅ Image security gate: passed, all clear on the ice", body)
+        self.assertIn(polar_voice.pick(f"{TODAY}pass"), body)
+        self.assertTrue(body.rstrip().endswith("-->"))  # the acks marker stays last
 
     def test_replace_acks_updates_a_comment_or_creates_a_bare_one(self):
         old = [ack("a", "CVE-1")]
@@ -108,6 +117,7 @@ class CommentTest(unittest.TestCase):
         body = render_comment("pass", [], old, TODAY)
         self.assertEqual(decode_acks(replace_acks(body, new)), new)
         self.assertIn("Image security gate", replace_acks("", new))
+        self.assertIn("polar-night-shift is scanning", replace_acks("", new))
         self.assertTrue(replace_acks("", new).startswith(GATE_MARKER))
         self.assertEqual(decode_acks(replace_acks("", new)), new)
 
