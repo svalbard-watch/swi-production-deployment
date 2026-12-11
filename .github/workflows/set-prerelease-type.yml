@@ -44,11 +44,15 @@ jobs:
         run: |
           PERM=$(gh api "repos/${{ github.repository }}/collaborators/$COMMENTER/permission" --jq '.permission' 2>/dev/null || echo "none")
           BRANCH=$(gh pr view "$PR_NUMBER" --repo "${{ github.repository }}" --json headRefName --jq '.headRefName')
+          CROSS=$(gh pr view "$PR_NUMBER" --repo "${{ github.repository }}" --json isCrossRepository --jq '.isCrossRepository')
           echo "branch=$BRANCH" >> "$GITHUB_OUTPUT"
 
           if [ "$PERM" != "write" ] && [ "$PERM" != "admin" ]; then
             echo "allowed=false" >> "$GITHUB_OUTPUT"
             echo "reason=you need write access to this repository to set the release type." >> "$GITHUB_OUTPUT"
+          elif [ "$CROSS" != "false" ]; then
+            echo "allowed=false" >> "$GITHUB_OUTPUT"
+            echo "reason=this only applies to a branch of this repository, not a fork." >> "$GITHUB_OUTPUT"
           elif [[ "$BRANCH" != staging/* ]]; then
             echo "allowed=false" >> "$GITHUB_OUTPUT"
             echo "reason=this only applies to a staging/** branch's promotion PR (this PR's head is \`$BRANCH\`)." >> "$GITHUB_OUTPUT"
@@ -68,44 +72,38 @@ jobs:
           gh api "repos/${{ github.repository }}/issues/${{ github.event.issue.number }}/comments" \
             -f body="Ignored \`$TYPE\` - $REASON"
 
-      - name: Checkout the staging branch  # zizmor: ignore[artipacked] credentials needed: pushes the prerelease_type change (git push)
-        if: steps.command.outputs.type != '' && steps.decide.outputs.allowed == 'true'
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-        with:
-          ref: ${{ steps.decide.outputs.branch }}
-
+      # No checkout: this job has a write token and runs on a comment, so nothing from the PR
+      # branch may land in its workspace (CodeQL: untrusted checkout in a privileged context).
+      # info/version.json is read and written through the contents API instead.
       - name: Compute and write the qualifier
         if: steps.command.outputs.type != '' && steps.decide.outputs.allowed == 'true'
         id: qualifier
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TYPE: ${{ steps.command.outputs.type }}
+          BRANCH: ${{ steps.decide.outputs.branch }}
         run: |
+          set -euo pipefail
+          gh api "repos/$GITHUB_REPOSITORY/contents/info/version.json?ref=$BRANCH" > file.json
+          jq -r '.content' file.json | base64 -d > version.json
           if [ "$TYPE" = "stable" ]; then
-            jq '.prerelease_type = null' info/version.json > info/version.json.tmp
-            mv info/version.json.tmp info/version.json
-            echo "summary=Cleared - this cycle will ship as a stable release." >> "$GITHUB_OUTPUT"
+            jq '.prerelease_type = null' version.json > version.json.tmp
+            SUMMARY="Cleared - this cycle will ship as a stable release."
           else
-            RELEASE=$(jq -r '.release' info/version.json)
-            MAX=$(gh api "repos/${{ github.repository }}/releases?per_page=100" \
+            RELEASE=$(jq -r '.release' version.json)
+            MAX=$(gh api "repos/$GITHUB_REPOSITORY/releases?per_page=100" \
               --jq "[.[] | .tag_name | select(startswith(\"${RELEASE}-${TYPE}\")) | ltrimstr(\"${RELEASE}-${TYPE}\") | select(test(\"^[0-9]+\$\")) | tonumber] | max // 0")
-            NEXT=$((MAX + 1))
-            QUALIFIER="${TYPE}${NEXT}"
-            jq --arg q "$QUALIFIER" '.prerelease_type = $q' info/version.json > info/version.json.tmp
-            mv info/version.json.tmp info/version.json
-            echo "summary=Set to \`${RELEASE}-${QUALIFIER}\`." >> "$GITHUB_OUTPUT"
+            QUALIFIER="${TYPE}$((MAX + 1))"
+            jq --arg q "$QUALIFIER" '.prerelease_type = $q' version.json > version.json.tmp
+            SUMMARY="Set to \`${RELEASE}-${QUALIFIER}\`."
           fi
-
-      - name: Commit and push
-        if: steps.command.outputs.type != '' && steps.decide.outputs.allowed == 'true'
-        env:
-          TYPE: ${{ steps.command.outputs.type }}
-        run: |
-          git config --global user.name "github-actions"
-          git config --global user.email "github-actions@github.com"
-          git add info/version.json
-          git commit -m "Set prerelease_type via PR comment ($TYPE)"
-          git push
+          # The blob sha makes the write fail if the branch moved since the read.
+          jq -n --arg message "Set prerelease_type via PR comment ($TYPE)" \
+            --arg content "$(base64 -w0 version.json.tmp)" \
+            --arg sha "$(jq -r '.sha' file.json)" --arg branch "$BRANCH" \
+            '{message: $message, content: $content, sha: $sha, branch: $branch}' > put.json
+          gh api --method PUT "repos/$GITHUB_REPOSITORY/contents/info/version.json" --input put.json > /dev/null
+          echo "summary=$SUMMARY" >> "$GITHUB_OUTPUT"
 
       - name: React and reply
         if: steps.command.outputs.type != '' && steps.decide.outputs.allowed == 'true'
