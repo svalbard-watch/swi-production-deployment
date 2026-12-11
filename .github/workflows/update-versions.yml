@@ -1,22 +1,30 @@
 name: Update component versions
 
 # Replaces Renovate (which never landed a single bump here - every image-tag change in
-# compose.yml so far was made by hand). Checks every image pinned in the compose files
+# stack.yml so far was made by hand). Checks every image pinned in the compose and stack files
 # for a newer tag that actually exists in its registry (update_versions.py) and:
-# - our own ghcr.io/unis-svalbard-weather-information/* images: commits the bumps,
+# - our own ghcr.io/svalbard-watch/* images: commits the bumps,
 #   plus the regenerated info/version.json, straight onto the active staging/X.Y.Z
 #   branch - same as Renovate's branch automerge was configured to do. Promoting
 #   staging to pre-prod stays the human gate (ensure-preprod-pr.yml).
 # - third-party images (redis, traefik, ...): one PR per image into that staging
 #   branch, from a deps/<image> branch, with the upstream release notes in the body.
-#   Never committed directly. Refreshed in place on later runs, not duplicated.
+#   Never committed directly and never auto-merged: a person approves (merges) each
+#   one before it enters the release cycle. Each PR carries a semver:major,
+#   semver:minor or semver:patch label. Refreshed in place on later runs, not duplicated.
+#
+# Everything is pushed and opened as the polar-night-shift App, not with GITHUB_TOKEN
+# (whose pushes and PRs start no workflow). So a bump on staging/X.Y.Z starts
+# ensure-preprod-pr.yml (the promotion PR is opened or its body rewritten) and the
+# promotion PR's checks (smoke test, image scan) run again on the new commit; a deps/*
+# PR runs its gates too.
 #
 # Image tags to skip or special-case: .github/version-updater.yml.
 
 on:
   schedule:
-    # Before ensure-preprod-pr.yml's 08:00 reconciliation run.
-    - cron: '0 6 * * *'
+    # Twice a day, so a service release reaches staging within hours.
+    - cron: '0 6,18 * * *'
   workflow_dispatch:
     inputs:
       dry_run:
@@ -32,9 +40,8 @@ jobs:
   update:
     runs-on: ubuntu-latest
     permissions:
-      contents: write
-      pull-requests: write
-      actions: write
+      contents: read   # pushes and PRs use the App token
+      packages: read   # list tags of private ghcr.io images (e.g. swi-frontend)
     steps:
       - name: Find the active staging branch
         id: staging
@@ -48,16 +55,39 @@ jobs:
           fi
           echo "branch=$branch" >> "$GITHUB_OUTPUT"
 
-      - name: Checkout ${{ steps.staging.outputs.branch }}
+      - name: Get an App token
         if: steps.staging.outputs.branch != ''
-        uses: actions/checkout@v4
+        id: app
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          client-id: ${{ vars.SWI_APP_CLIENT_ID }}
+          private-key: ${{ secrets.SWI_APP_PRIVATE_KEY }}
+          repositories: ${{ github.event.repository.name }}
+          permission-contents: write
+          permission-pull-requests: write
+          permission-issues: write
+
+      - name: Checkout ${{ steps.staging.outputs.branch }}  # zizmor: ignore[artipacked] credentials needed: pushes the bumps and the deps/* branches as the App (git push)
+        if: steps.staging.outputs.branch != ''
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           ref: ${{ steps.staging.outputs.branch }}
           fetch-depth: 0
+          token: ${{ steps.app.outputs.token }}
+
+      - name: Commit as the App
+        if: steps.staging.outputs.branch != ''
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+          APP_SLUG: ${{ steps.app.outputs.app-slug }}
+        run: |
+          id=$(gh api "users/${APP_SLUG}%5Bbot%5D" --jq .id)
+          git config --global user.name "${APP_SLUG}[bot]"
+          git config --global user.email "${id}+${APP_SLUG}[bot]@users.noreply.github.com"
 
       - name: Set up Python
         if: steps.staging.outputs.branch != ''
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7
         with:
           python-version: "3.13"
 
@@ -68,6 +98,8 @@ jobs:
       - name: Check for new versions
         if: steps.staging.outputs.branch != ''
         id: check
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           python update_versions.py --dry-run --summary --json "$RUNNER_TEMP/plan.json"
           echo "internal=$(jq '[.[] | select(.kind == "internal")] | length' "$RUNNER_TEMP/plan.json")" >> "$GITHUB_OUTPUT"
@@ -76,6 +108,8 @@ jobs:
       - name: Apply internal bumps
         if: steps.staging.outputs.branch != '' && !inputs.dry_run && steps.check.outputs.internal != '0'
         id: internal
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           python update_versions.py --only internal --json "$RUNNER_TEMP/internal.json"
           if git diff --quiet; then
@@ -84,9 +118,8 @@ jobs:
           fi
           echo "changed=true" >> "$GITHUB_OUTPUT"
 
-          # Same as update_services_info.yml - its push trigger won't fire for the
-          # GITHUB_TOKEN-authored push below, so regenerate version.json here and land
-          # it in the same commit.
+          # Regenerate version.json in the same commit, so update_services_info.yml (which
+          # the push below starts) finds nothing left to commit.
           python update-info.py
           TODAY=$(date +'%Y-%m-%d')
           if [ "$(jq -r '.release_date' info/version.json)" \< "$TODAY" ]; then
@@ -95,6 +128,8 @@ jobs:
           fi
 
       - name: Commit internal bumps
+        # Pushed as the App: the push starts ensure-preprod-pr.yml (promotion PR opened or
+        # its body rewritten) and re-runs the promotion PR's checks on the new commit.
         if: steps.internal.outputs.changed == 'true'
         run: |
           {
@@ -102,34 +137,31 @@ jobs:
             echo
             jq -r '.[] | "- \(.repo) \(.old) → \(.new): \(.notes_url)"' "$RUNNER_TEMP/internal.json"
           } > "$RUNNER_TEMP/message.txt"
-          git config --global user.name "github-actions"
-          git config --global user.email "github-actions@github.com"
-          git add -A -- '*compose*.yml' info/version.json
+          git add -A -- '*compose*.yml' 'stack*.yml' info/version.json
           git commit -F "$RUNNER_TEMP/message.txt"
           git push origin "HEAD:${{ steps.staging.outputs.branch }}"
-
-      - name: Trigger the pre-prod promotion PR check
-        # The push above is authored by GITHUB_TOKEN, so ensure-preprod-pr.yml's
-        # push: staging/** trigger never fires off it (see the same step in
-        # release-flow.yml). workflow_dispatch is exempt from that guard.
-        if: steps.internal.outputs.changed == 'true'
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: gh workflow run ensure-preprod-pr.yml --ref main
 
       - name: Open or refresh third-party bump PRs
         if: steps.staging.outputs.branch != '' && !inputs.dry_run && steps.check.outputs.external != '[]'
         env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+          # update_versions.py reads registries and upstream release notes with it.
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           STAGING: ${{ steps.staging.outputs.branch }}
           EXTERNAL: ${{ steps.check.outputs.external }}
         run: |
-          git config --global user.name "github-actions"
-          git config --global user.email "github-actions@github.com"
+          # One label per update type; a person reads it before approving.
+          gh label create "semver:major" --color B60205 --force \
+            --description "Major update: may break compatibility" >/dev/null
+          gh label create "semver:minor" --color FBCA04 --force \
+            --description "Minor update" >/dev/null
+          gh label create "semver:patch" --color 0E8A16 --force \
+            --description "Patch update" >/dev/null
 
           jq -r '.[]' <<< "$EXTERNAL" | while IFS= read -r name; do
             branch="deps/$(echo "$name" | tr '/:' '--')"
+            # From the remote staging head, which includes the bump commit pushed above.
+            git fetch --quiet origin "$STAGING"
             git checkout --quiet -B "$branch" "origin/$STAGING"
 
             python update_versions.py --only external --image "$name" \
@@ -139,13 +171,15 @@ jobs:
               continue
             fi
             title=$(jq -r '"Bump \(.[0].name) \(.[0].old) → \(.[0].new)"' "$RUNNER_TEMP/change.json")
+            kind=$(jq -r '.[0].update_type' "$RUNNER_TEMP/change.json")
             {
               echo "Opened automatically by \`update-versions.yml\` - third-party images are never bumped without review."
+              echo "This is a **$kind** update. A person approves it by merging: it enters the release cycle only then."
               echo
               cat "$RUNNER_TEMP/body.md"
             } > "$RUNNER_TEMP/pr-body.md"
 
-            git add -A -- '*compose*.yml'
+            git add -A -- '*compose*.yml' 'stack*.yml'
             git commit --quiet -m "$title"
 
             # Only force-push when the content actually changed (new upstream version,
@@ -158,10 +192,18 @@ jobs:
             fi
 
             existing=$(gh pr list --head "$branch" --base "$STAGING" --state open --json number --jq '.[0].number')
+            # The other two semver labels, dropped when an open PR changes update type.
+            stale=""
+            for other in major minor patch; do
+              [ "$other" = "$kind" ] || stale="${stale:+$stale,}semver:$other"
+            done
             if [ -n "$existing" ]; then
-              gh pr edit "$existing" --title "$title" --body-file "$RUNNER_TEMP/pr-body.md"
-              echo "$name: refreshed PR #$existing"
+              gh pr edit "$existing" --title "$title" --body-file "$RUNNER_TEMP/pr-body.md" \
+                --add-label "semver:$kind" --remove-label "$stale"
+              echo "$name: refreshed PR #$existing ($kind)"
             else
-              gh pr create --head "$branch" --base "$STAGING" --title "$title" --body-file "$RUNNER_TEMP/pr-body.md"
+              gh pr create --head "$branch" --base "$STAGING" --title "$title" \
+                --body-file "$RUNNER_TEMP/pr-body.md" --label "semver:$kind"
+              echo "$name: opened a PR ($kind)"
             fi
           done
