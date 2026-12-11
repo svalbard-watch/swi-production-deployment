@@ -255,6 +255,9 @@ Then, against the newest `staging/*` branch:
 - give it a custom tag pattern, as for `swi-mapproxy`'s `trixie-p3.13-mp6.0.1-0.0.12` scheme
 - point its PR at a release-notes repo
 
+An image pinned with `/hold` (see [PR commands](#pr-commands)) is listed in
+`.github/image-holds.json` and left alone until `/unhold`.
+
 Locally, run `python update_versions.py --dry-run`. Tests: `pytest tests/`.
 
 ## Image vulnerability scan
@@ -274,6 +277,24 @@ the run summary and as warnings.
   (`python -m unittest tests/test_scan_images.py`).
 - `swi-frontend` is a private package: its "Manage Actions access" setting must grant this
   repository read access.
+
+## PR commands
+
+Maintainers (maintain or admin permission: the devops-team) write these as the first line of
+a comment on a promotion PR. `.github/workflows/pr-commands.yml` runs them from `main`, so a
+change to it only takes effect once it is on `main`.
+
+| Command | Where | What it does |
+|---|---|---|
+| `/ignore <image> <CVE-id\|all> <reason> [until YYYY-MM-DD]` | any promotion PR | acknowledges image-gate findings on this PR (default 14 days, at most 90) and re-runs the gate |
+| `/name <release name>` | `staging/*` → `pre-prod` | sets `release_name` in `info/version.json` |
+| `/add-ref` + a BibTeX block | `staging/*` → `pre-prod` | adds the reference to `info/references.json` |
+| `/hold <image> <tag> <reason>` | `staging/*` → `pre-prod`, `pre-prod` → `main` | pins the image at that tag in `stack.yml` and records the hold: the updater skips it |
+| `/unhold <image>` | the same | removes the hold; the next updater run moves the image forward |
+
+`<image>` is the short name the gate shows (`redis`, `swi-titiller`), checked against the PR
+head's `stack.yml`. The commands that change files push as the `polar-night-shift` App, so the
+PR checks run again. On `pre-prod` the App must be in the Pre-prod ruleset's bypass list.
 
 ## Per-service repos
 
