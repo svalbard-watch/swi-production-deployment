@@ -22,9 +22,11 @@ name: Deployment smoke test
 # as missing (mergeable_state showed "clean" throughout). The check is cheap and
 # fully self-contained, so running it on every promotion is the correct default.
 
+# Also on PRs into staging/**: the deps/<image> PRs of update-versions.yml (third-party
+# images), so the person who approves one sees the stack boot with it first.
 on:
   pull_request:
-    branches: [main, pre-prod]
+    branches: [main, pre-prod, "staging/**"]
   workflow_dispatch: {}
 
 jobs:

@@ -221,8 +221,8 @@ smoke test alone.
 
 ## Component version updates
 
-`.github/workflows/update-versions.yml` runs `update_versions.py` every day at 06:00 UTC,
-and on demand: *Actions → Update component versions → Run workflow*. Its *dry run* option
+`.github/workflows/update-versions.yml` runs `update_versions.py` twice a day (06:00 and 18:00
+UTC), and on demand: *Actions → Update component versions → Run workflow*. Its *dry run* option
 only writes the job summary.
 
 For every image in the compose files, it reads the registry's tag list, so a GitHub
@@ -237,10 +237,17 @@ Then, against the newest `staging/*` branch:
 - **Our `ghcr.io/svalbard-watch/*` images**, majors included:
   - committed directly as `[BOT] Bump service images: …`, together with the regenerated
     `info/version.json`
-  - the pre-prod promotion PR is then (re)opened right away
+  - pushed as the `polar-night-shift` App, so the push starts `ensure-preprod-pr.yml` (the
+    promotion PR is opened, or its body rewritten) and the promotion PR's checks (smoke test,
+    image scan) run again on the new commit
 - **Third-party images** (`redis`, and `traefik` in `traefik-testing/`):
   - one PR each, from a `deps/<image>` branch, with the upstream release notes in its body
-  - never merged automatically; a newer upstream version refreshes the same PR
+  - opened and pushed by the App too, so the smoke test and the image scan run on it (a push
+    or PR made with `GITHUB_TOKEN` starts no workflow)
+  - labelled `semver:major`, `semver:minor` or `semver:patch`, from the first numeric part
+    of the tag that changed
+  - never merged automatically: a person approves it by merging, and only then does the
+    image enter the release cycle. A newer upstream version refreshes the same PR.
 
 `.github/version-updater.yml` controls per-image behaviour:
 
