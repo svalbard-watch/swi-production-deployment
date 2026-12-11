@@ -282,7 +282,8 @@ the run summary and as warnings.
 
 Maintainers (maintain or admin permission: the devops-team) write these in a comment on a
 promotion PR, **one command per comment**: only the first line that starts with a command
-runs, the rest of the comment is ignored. `.github/workflows/pr-commands.yml` runs them from `main`, so a
+runs, the rest of the comment is ignored. The exception is `/ignore`: a comment may hold several
+`/ignore` lines, and each is applied or refused on its own. `.github/workflows/pr-commands.yml` runs them from `main`, so a
 change to it only takes effect once it is on `main`.
 
 | Command | Where | What it does |

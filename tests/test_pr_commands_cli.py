@@ -233,3 +233,38 @@ def test_cli_unhold(cli, tmp_path, capsys):
     assert cli("/unhold redis", "unhold", holds) == 3
     assert capsys.readouterr().out == "`redis` is not held. Held images: none.\n"
     assert cli("/unhold redis", "unhold", tmp_path / "missing.json") == 3
+
+
+# --- several /ignore lines in one comment -------------------------------------------------
+
+MULTI_STACK = STACK + "  cache:\n    image: redis:8.12-alpine\n"
+
+
+def test_cli_ignore_applies_every_line_of_the_comment(cli, tmp_path, capsys):
+    (tmp_path / "multi.yml").write_text(MULTI_STACK)
+    body = "Both are upstream:\r\n/ignore redis all busybox\n  /ignore swi-metobs-backend CVE-2026-1 base image until 2026-12-25\nthanks"
+    assert cli(body, "ignore", tmp_path / "acks.json", tmp_path / "multi.yml") == 0
+    acks = json.loads((tmp_path / "acks.json").read_text())
+    assert [(a["image"], a["vuln"]) for a in acks] == [("redis", "all"), ("swi-metobs-backend", "CVE-2026-1")]
+    out = capsys.readouterr().out.splitlines()
+    assert out[0].startswith("Acknowledged `all` for `redis` until ")
+    assert out[1] == "Acknowledged `CVE-2026-1` for `swi-metobs-backend` until 2026-12-25: base image"
+
+
+def test_cli_ignore_keeps_the_good_lines_and_reports_the_bad_ones(cli, tmp_path, capsys):
+    (tmp_path / "multi.yml").write_text(MULTI_STACK)
+    body = "/ignore nginx all r\n/ignore redis all busybox"
+    assert cli(body, "ignore", tmp_path / "acks.json", tmp_path / "multi.yml") == 0
+    assert [a["image"] for a in json.loads((tmp_path / "acks.json").read_text())] == ["redis"]
+    out = capsys.readouterr().out.splitlines()
+    assert out[0].startswith("Acknowledged `all` for `redis`")
+    assert out[1].startswith("Not done: `/ignore nginx all r`: Unknown image `nginx`.")
+
+
+def test_cli_ignore_with_every_line_refused_writes_nothing(cli, tmp_path, capsys):
+    body = "/ignore nginx all r\n/ignore"
+    assert cli(body, "ignore", tmp_path / "acks.json", tmp_path / "stack.yml") == 3
+    assert (tmp_path / "acks.json").read_text() == "[]"
+    out = capsys.readouterr().out.splitlines()
+    assert out[0].startswith("Not done: `/ignore nginx all r`: Unknown image")
+    assert out[1].startswith("Not done: `/ignore`: Usage:")
