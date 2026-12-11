@@ -1,8 +1,9 @@
-"""Markdown body for the pre-prod -> main promotion PR.
+"""Markdown body for the promotion PRs (staging -> pre-prod, and pre-prod -> main).
 
 Usage: promotion_summary.py [--production] <base-version.json> <head-version.json> [<baseline.json>]
 
 --production marks the pre-prod -> main PR, where /name and /add-ref are no longer available.
+The text is written by polar-night-shift (scripts/polar_voice.py): plain facts, a short quote.
 
 Compares the component versions of main (base) with pre-prod (head) and prints a table, so
 reviewers see what ships without reading a raw diff. When the cycle baseline is given, also
@@ -13,6 +14,9 @@ import importlib.util
 import json
 import sys
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import polar_voice  # noqa: E402
 
 ROOT = Path(__file__).resolve().parent.parent
 _spec = importlib.util.spec_from_file_location("update_info", ROOT / "update-info.py")
@@ -51,12 +55,13 @@ def build_summary(base, head, baseline=None, production=False):
             note = LEVEL_LABEL[level]
         rows.append((name, before, after, note, level))
 
+    release, name = head.get("release"), head.get("release_name", "")
+    target = "production" if production else "pre-prod"
     lines = [
-        f"## Release {head.get('release')} \"{head.get('release_name', '')}\"",
+        f"## 🧊 Release {release}" + (f" \"{name}\"" if name else ""),
         "",
-        f"Promotes pre-prod to production. Production currently runs "
-        f"`{base.get('release')}`; this ships `{head.get('release')}` "
-        f"({head.get('release_date', 'no date')}).",
+        f"polar-night-shift is getting **{release}** ready for {target}. {target.capitalize()} runs "
+        f"`{base.get('release')}` today; this brings `{release}` ({head.get('release_date', 'no date')}).",
         "",
     ]
 
@@ -68,17 +73,17 @@ def build_summary(base, head, baseline=None, production=False):
         ]
         if deciding:
             lines += [
-                f"> The release number was raised to a major version by: "
+                "> 📈 The release number was raised to a major version by: "
                 + ", ".join(f"**{n}** ({b} -> {a})" for n, b, a in deciding)
                 + ".",
                 "",
             ]
 
     if not rows:
-        lines.append("No component version changes.")
+        lines.append("No component version changes. Nothing new on the sledge this time.")
     else:
         lines += [
-            f"### Component changes ({len(rows)})",
+            f"### On the sledge: {len(rows)} component change(s)",
             "",
             "| Component | From | To | Bump |",
             "| --- | --- | --- | --- |",
@@ -86,25 +91,30 @@ def build_summary(base, head, baseline=None, production=False):
         for name, before, after, note, _ in rows:
             lines.append(f"| {_link(name, head)} | {_tick(before)} | {_tick(after)} | {note} |")
     lines += ["", maintainer_help(production)]
+    lines += polar_voice.footer(release)
     return "\n".join(lines) + "\n"
 
 
 def maintainer_help(production):
     """Collapsed list of the PR comment commands (scripts/pr_commands.py), for maintainers."""
     where = "staging PR only" if production else "this PR"
+    hold_where = "this PR (pushes to pre-prod)" if production else "this PR"
     lines = [
-        "<details><summary><b>Maintainer commands</b> (devops-team: write them as a comment on this PR)</summary>",
+        "<details><summary><b>Maintainer commands</b> (devops-team: one command per comment on this PR, except `/ignore`)</summary>",
         "",
         "| Command | What it does | Works on |",
         "| --- | --- | --- |",
         "| `/ignore <image> <CVE-id or all> <reason> until YYYY-MM-DD` | Acknowledges a finding of the "
         "**Image security gate** (or every finding of the image with `all`) for this PR and re-runs the gate. "
         "`until` is optional (default 14 days, maximum 90). The gate comment shows the exact command for "
-        "each finding. | this PR |",
+        "each finding. Several `/ignore` lines may go in one comment. | this PR |",
         f"| `/name <release name>` | Sets the release name (`release_name` in `info/version.json`), "
         f"used in the GitHub release title. | {where} |",
         f"| `/add-ref` followed by a bibtex code block | Adds the BibTeX entry to `info/references.json`; "
         f"the BibTeX `note` field becomes the tag shown in the app. | {where} |",
+        f"| `/hold <image> <tag> <reason>` | Pins the image at that tag in `stack.yml`; the version "
+        f"updater leaves it alone. | {hold_where} |",
+        f"| `/unhold <image>` | Removes the hold; the next updater run moves the image forward. | {hold_where} |",
         "",
         "Example:",
         "",
