@@ -5,6 +5,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "scripts"))
 
+import polar_voice  # noqa: E402
 from promotion_summary import build_summary  # noqa: E402
 
 
@@ -42,6 +43,27 @@ class PromotionSummaryTest(unittest.TestCase):
             self.assertIn(command, out)
         self.assertNotIn("frozen", out)
         self.assertIn("frozen", build_summary(base, base, production=True))
+
+    def test_names_the_right_target_and_signs_off(self):
+        base, head = version("2.0.9", a="1.0.0"), version("2.1.0", a="1.1.0")
+        staging = build_summary(base, head)
+        self.assertIn("ready for pre-prod. Pre-prod runs `2.0.9` today", staging)
+        self.assertNotIn("production", staging.split("<details>")[0])
+        self.assertIn("ready for production. Production runs `2.0.9` today", build_summary(base, head, production=True))
+        self.assertIn('## 🧊 Release 2.1.0 "Fox"', staging)
+        self.assertIn(polar_voice.pick("2.1.0"), staging)
+        self.assertIn("· polar-night-shift</sub>", staging)
+
+    def test_release_without_a_name(self):
+        head = version("2.1.0", a="1.1.0")
+        head["release_name"] = ""
+        self.assertIn("## 🧊 Release 2.1.0\n", build_summary(version("2.0.9", a="1.0.0"), head))
+
+    def test_lists_hold_and_unhold(self):
+        out = build_summary(version("2.0.9"), version("2.1.0"))
+        self.assertIn("`/hold <image> <tag> <reason>`", out)
+        self.assertIn("`/unhold <image>`", out)
+        self.assertIn("Several `/ignore` lines may go in one comment.", out)
 
     def test_no_changes(self):
         base = version("2.0.9", a="1.0.0")

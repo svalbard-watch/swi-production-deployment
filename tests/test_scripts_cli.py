@@ -78,7 +78,7 @@ def files(tmp_path):
 def test_summary_cli_staging(files, capsys):
     assert promotion_summary.main(["p", str(files["base"]), str(files["head"]), str(files["baseline"])]) == 0
     out = capsys.readouterr().out
-    assert out.startswith('## Release 4.0.0 "Fox"')
+    assert out.startswith('## 🧊 Release 4.0.0 "Fox"')
     assert "raised to a major version by: **a** (1.0.0 -> 2.0.0)." in out
     assert "frozen" not in out
 
