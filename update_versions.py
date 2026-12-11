@@ -25,6 +25,9 @@ import urllib.request
 import yaml
 
 CONFIG_PATH = ".github/version-updater.yml"
+# Images pinned with /hold on a promotion PR (scripts/pr_commands.py): {repository: {"tag",
+# "reason", "by", "since"}}. Kept apart from CONFIG_PATH so the bot never rewrites its comments.
+HOLDS_PATH = ".github/image-holds.json"
 ORG_PREFIX = "ghcr.io/svalbard-watch/"
 ORG_URL = "https://github.com/svalbard-watch"
 USER_AGENT = "swi-version-updater"
@@ -341,12 +344,20 @@ def apply_change(change):
 # --------------------------------------------------------------------------- main
 
 
+def load_holds():
+    if not os.path.exists(HOLDS_PATH):
+        return {}
+    with open(HOLDS_PATH, encoding="utf-8") as f:
+        return json.load(f) or {}
+
+
 def load_config():
+    holds = load_holds()
     if not os.path.exists(CONFIG_PATH):
-        return {"ignore": [], "images": {}}
+        return {"ignore": [], "images": {}, "holds": holds}
     with open(CONFIG_PATH, encoding="utf-8") as f:
         data = yaml.safe_load(f) or {}
-    return {"ignore": data.get("ignore") or [], "images": data.get("images") or {}}
+    return {"ignore": data.get("ignore") or [], "images": data.get("images") or {}, "holds": holds}
 
 
 def warn(message):
@@ -370,6 +381,10 @@ def check(images, config, only=None, image_filter=None):
             continue
         if name in config["ignore"]:
             rows.append((compose_file, name, tag, "ignored (config)"))
+            continue
+        held = config.get("holds", {}).get(name)
+        if held:
+            rows.append((compose_file, name, tag, f"held at {held['tag']} by @{held['by']}: {held['reason']}"))
             continue
 
         image_config = config["images"].get(name) or {}

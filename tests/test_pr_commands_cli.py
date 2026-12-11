@@ -144,3 +144,92 @@ def test_cli_add_ref_needs_the_entry_below_the_command(cli, tmp_path, capsys):
 def test_cli_usage(cli, capsys, body, args):
     assert cli(body, *args) == 1
     assert "Slash commands" in capsys.readouterr().err
+
+
+# --- /hold and /unhold --------------------------------------------------------------------
+
+HOLD_STACK = (
+    "services:\n"
+    "  api:\n"
+    "    image: ghcr.io/svalbard-watch/swi-metobs-backend:3.1.0  # the API\n"
+    "  cache:\n"
+    '    image: "redis:8.12-alpine"\r\n'
+    "  worker:\n"
+    "    image: ghcr.io/svalbard-watch/swi-metobs-backend:3.1.0\n"
+    "  pinned:\n"
+    "    image: traefik@sha256:abc\n"
+)
+
+
+def test_set_tag_keeps_quotes_comments_line_endings_and_other_images():
+    text, old = pc.set_tag(HOLD_STACK, "redis", "8.10-alpine")
+    assert old == ["8.12-alpine"]
+    assert '    image: "redis:8.10-alpine"\r\n' in text
+    assert text.replace('"redis:8.10-alpine"', '"redis:8.12-alpine"') == HOLD_STACK
+
+
+def test_cli_hold_pins_every_line_of_the_image_and_records_the_hold(cli, tmp_path, capsys):
+    stack, holds = tmp_path / "hold-stack.yml", tmp_path / "holds.json"
+    stack.write_bytes(HOLD_STACK.encode())
+    body = "/hold swi-metobs-backend 3.0.6 the 3.1 resample breaks the dashboard"
+    assert cli(body, "hold", stack, holds, user="bob") == 0
+    text = stack.read_bytes().decode()
+    assert text.count("swi-metobs-backend:3.0.6") == 2 and "3.1.0" not in text
+    assert "swi-metobs-backend:3.0.6  # the API\n" in text
+    today = datetime.date.today().isoformat()
+    assert json.loads(holds.read_text()) == {
+        "ghcr.io/svalbard-watch/swi-metobs-backend": {
+            "tag": "3.0.6",
+            "reason": "the 3.1 resample breaks the dashboard",
+            "by": "bob",
+            "since": today,
+        }
+    }
+    assert capsys.readouterr().out == (
+        "Held `swi-metobs-backend` at `3.0.6` (was `3.1.0`). "
+        "The updater leaves it alone until `/unhold swi-metobs-backend`.\n"
+    )
+    # a second hold of another image keeps the first one
+    assert cli("/hold redis 8.10-alpine busybox CVE", "hold", stack, holds) == 0
+    assert sorted(json.loads(holds.read_text())) == ["ghcr.io/svalbard-watch/swi-metobs-backend", "redis"]
+
+
+@pytest.mark.parametrize(
+    "body, message",
+    [
+        ("/hold redis 8.10-alpine", "Usage: `/hold <image> <tag> <reason>`"),
+        ("/hold nginx 1.27 reason", "Unknown image `nginx`. Images in the stack: `swi-metobs-backend`, `redis`, `traefik`."),
+        ("/hold redis bad/tag reason", "`bad/tag` is not an image tag."),
+        ("/hold traefik v3 reason", "`traefik` is pinned by digest in the stack: change it by hand."),
+    ],
+)
+def test_cli_hold_refuses(cli, tmp_path, capsys, body, message):
+    stack, holds = tmp_path / "hold-stack.yml", tmp_path / "holds.json"
+    stack.write_bytes(HOLD_STACK.encode())
+    assert cli(body, "hold", stack, holds) == 3
+    assert capsys.readouterr().out.startswith(message)
+    assert stack.read_bytes().decode() == HOLD_STACK
+    assert not holds.exists()
+
+
+def test_cli_unhold(cli, tmp_path, capsys):
+    holds = tmp_path / "holds.json"
+    holds.write_text(json.dumps({
+        "redis": {"tag": "8.10-alpine", "reason": "r", "by": "bob", "since": "2026-12-11"},
+        "ghcr.io/svalbard-watch/swi-titiller": {"tag": "0.1.5", "reason": "r", "by": "bob", "since": "2026-12-11"},
+    }))
+    assert cli("/unhold redis", "unhold", holds) == 0
+    assert list(json.loads(holds.read_text())) == ["ghcr.io/svalbard-watch/swi-titiller"]
+    assert capsys.readouterr().out == (
+        "`redis` is no longer held (was `8.10-alpine` since 2026-12-11, by @bob): "
+        "the next updater run moves it forward.\n"
+    )
+    assert cli("/unhold redis", "unhold", holds) == 3
+    assert capsys.readouterr().out == "`redis` is not held. Held images: `swi-titiller`.\n"
+    assert cli("/unhold swi-titiller", "unhold", holds) == 0
+    capsys.readouterr()
+    assert cli("/unhold redis now", "unhold", holds) == 3
+    assert capsys.readouterr().out == "Usage: `/unhold <image>`.\n"
+    assert cli("/unhold redis", "unhold", holds) == 3
+    assert capsys.readouterr().out == "`redis` is not held. Held images: none.\n"
+    assert cli("/unhold redis", "unhold", tmp_path / "missing.json") == 3
