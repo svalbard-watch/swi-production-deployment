@@ -280,8 +280,9 @@ the run summary and as warnings.
 
 ## PR commands
 
-Maintainers (maintain or admin permission: the devops-team) write these as the first line of
-a comment on a promotion PR. `.github/workflows/pr-commands.yml` runs them from `main`, so a
+Maintainers (maintain or admin permission: the devops-team) write these in a comment on a
+promotion PR, **one command per comment**: only the first line that starts with a command
+runs, the rest of the comment is ignored. `.github/workflows/pr-commands.yml` runs them from `main`, so a
 change to it only takes effect once it is on `main`.
 
 | Command | Where | What it does |
