@@ -10,6 +10,11 @@
   @misc{key, title = {...}, ...}
   ```
       Append the BibTeX entry to info/references.json (CSL-JSON, as exported by Zotero).
+  /hold <image> <tag> <reason>
+      Pin the image at that tag in stack.yml and record the hold in .github/image-holds.json:
+      update_versions.py leaves a held image alone.
+  /unhold <image>
+      Remove the hold; the next updater run moves the image forward again.
 
 Used by .github/workflows/pr-commands.yml, which checks who commented and does the git and
 GitHub work. This script only parses, validates and rewrites files. The comment text comes
@@ -19,6 +24,11 @@ in through the COMMENT_BODY environment variable and is never executed.
   pr_commands.py ignore ACKS_JSON STACK_YML    add an acknowledgement (env ACK_USER)
   pr_commands.py name VERSION_JSON             set the release name
   pr_commands.py add-ref REFERENCES_JSON       add the BibTeX reference
+  pr_commands.py hold STACK_YML HOLDS_JSON     pin the image and record the hold (env ACK_USER)
+  pr_commands.py unhold HOLDS_JSON             remove the hold
+
+The image names are the short ones the gate shows (`redis`, `swi-titiller`), checked against
+the stack file the workflow gives: the PR head's, so a default branch on an older layout works.
 
 Exit status: 0 done, 3 the command is invalid (the message on stdout is meant for the PR
 comment), 1 anything else.
@@ -32,16 +42,19 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from scan_images import list_images, repository  # noqa: E402
+from scan_images import IMAGE_LINE, list_images, repository  # noqa: E402
 
 DEFAULT_ACK_DAYS = 14
 MAX_ACK_DAYS = 90
 MAX_NAME = 60
-COMMANDS = ("/ignore", "/name", "/add-ref")
+COMMANDS = ("/ignore", "/name", "/add-ref", "/hold", "/unhold")
 IGNORE = re.compile(
     r"^/ignore\s+(?P<image>\S+)\s+(?P<vuln>\S+)\s+(?P<reason>.+?)"
     r"(?:\s+until\s+(?P<until>\d{4}-\d{2}-\d{2}))?\s*$"
 )
+HOLD = re.compile(r"^/hold\s+(?P<image>\S+)\s+(?P<tag>\S+)\s+(?P<reason>\S.*)$")
+UNHOLD = re.compile(r"^/unhold\s+(?P<image>\S+)\s*$")
+TAG = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$")
 VULN_ID = re.compile(r"^(all|[A-Za-z0-9][A-Za-z0-9._-]{2,63})$")
 FENCE = re.compile(r"```(?:bibtex|bib)?\s*\n(?P<code>.*?)```", re.DOTALL | re.IGNORECASE)
 
@@ -72,7 +85,7 @@ def add_ack(acks, line, image_names, user, today):
         )
     image, vuln, reason = match["image"], match["vuln"], match["reason"].strip()
     if image not in image_names:
-        raise CommandError(f"Unknown image `{image}`. Images in the stack: " + ", ".join(f"`{n}`" for n in image_names) + ".")
+        raise unknown_image(image, image_names)
     if not VULN_ID.match(vuln):
         raise CommandError(f"`{vuln}` is not a vulnerability id (for example `CVE-2025-1234`) or `all`.")
     limit = today + datetime.timedelta(days=MAX_ACK_DAYS)
@@ -90,6 +103,80 @@ def add_ack(acks, line, image_names, user, today):
     entry = {"image": image, "vuln": vuln, "reason": reason, "until": until.isoformat(), "by": user}
     kept = [a for a in acks if not (a["image"] == image and a["vuln"] == vuln)]
     return kept + [entry], entry
+
+
+def image_index(stack_text):
+    """Short name -> repository, for every image in the stack: 'redis' -> 'redis',
+    'swi-titiller' -> 'ghcr.io/svalbard-watch/swi-titiller'."""
+    return {repository(i).rsplit("/", 1)[-1]: repository(i) for i in list_images(stack_text)}
+
+
+def unknown_image(image, names):
+    return CommandError(f"Unknown image `{image}`. Images in the stack: " + ", ".join(f"`{n}`" for n in names) + ".")
+
+
+# ---- /hold and /unhold -----------------------------------------------------------------
+
+
+def set_tag(stack_text, repo, tag):
+    """The stack text with every image line of `repo` pinned at `tag` (quotes and comments
+    kept), and the tags it had."""
+    old_tags, lines = [], []
+    for line in stack_text.splitlines(keepends=True):
+        match = IMAGE_LINE.match(line.rstrip("\r\n"))
+        if match and "@" not in match["image"] and repository(match["image"].strip("\"'")) == repo:
+            raw = match["image"]
+            quote = raw[0] if raw[0] in "\"'" else ""
+            old_tags.append(raw.strip("\"'")[len(repo) + 1 :])
+            line = line[: match.start("image")] + f"{quote}{repo}:{tag}{quote}" + line[match.end("image") :]
+        lines.append(line)
+    return "".join(lines), old_tags
+
+
+def read_holds(holds_path):
+    path = Path(holds_path)
+    return json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
+
+
+def write_holds(holds_path, holds):
+    Path(holds_path).write_text(json.dumps(holds, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+
+
+def hold(stack_path, holds_path, line, user, today):
+    match = HOLD.match(line)
+    if not match:
+        raise CommandError("Usage: `/hold <image> <tag> <reason>`, for example `/hold redis 8.10-alpine breaks the cache`.")
+    image, tag, reason = match["image"], match["tag"], match["reason"].strip()
+    raw = Path(stack_path).read_bytes().decode("utf-8")
+    index = image_index(raw)
+    if image not in index:
+        raise unknown_image(image, list(index))
+    if not TAG.match(tag):
+        raise CommandError(f"`{tag}` is not an image tag.")
+    repo = index[image]
+    text, old_tags = set_tag(raw, repo, tag)
+    if not old_tags:
+        raise CommandError(f"`{image}` is pinned by digest in the stack: change it by hand.")
+    Path(stack_path).write_bytes(text.encode("utf-8"))
+    holds = read_holds(holds_path)
+    holds[repo] = {"tag": tag, "reason": reason, "by": user, "since": today.isoformat()}
+    write_holds(holds_path, holds)
+    return image, sorted(set(old_tags)), tag
+
+
+def unhold(holds_path, line):
+    match = UNHOLD.match(line)
+    if not match:
+        raise CommandError("Usage: `/unhold <image>`.")
+    image = match["image"]
+    holds = read_holds(holds_path)
+    repo = next((r for r in holds if r.rsplit("/", 1)[-1] == image), None)
+    if repo is None:
+        held = ", ".join(f"`{r.rsplit('/', 1)[-1]}`" for r in holds) or "none"
+        raise CommandError(f"`{image}` is not held. Held images: {held}.")
+    entry = holds.pop(repo)
+    write_holds(holds_path, holds)
+    return image, entry
 
 
 # ---- /name -----------------------------------------------------------------------------
@@ -255,7 +342,7 @@ def main(argv):
             print(json.dumps({"command": command}))
             return 0
         if len(argv) == 4 and argv[1] == "ignore" and command == "/ignore":
-            names = [repository(i).rsplit("/", 1)[-1] for i in list_images(Path(argv[3]).read_text(encoding="utf-8"))]
+            names = list(image_index(Path(argv[3]).read_text(encoding="utf-8")))
             acks = json.loads(Path(argv[2]).read_text(encoding="utf-8"))
             acks, entry = add_ack(acks, line, names, os.environ["ACK_USER"], datetime.date.today())
             Path(argv[2]).write_text(json.dumps(acks), encoding="utf-8")
@@ -264,6 +351,20 @@ def main(argv):
         if len(argv) == 3 and argv[1] == "name" and command == "/name":
             old, new = set_release_name(argv[2], line)
             print(f"Release name set to **{new}** (was {old!r}).")
+            return 0
+        if len(argv) == 4 and argv[1] == "hold" and command == "/hold":
+            image, old, new = hold(argv[2], argv[3], line, os.environ["ACK_USER"], datetime.date.today())
+            print(
+                f"Held `{image}` at `{new}` (was {', '.join(f'`{t}`' for t in old)}). "
+                f"The updater leaves it alone until `/unhold {image}`."
+            )
+            return 0
+        if len(argv) == 3 and argv[1] == "unhold" and command == "/unhold":
+            image, entry = unhold(argv[2], line)
+            print(
+                f"`{image}` is no longer held (was `{entry['tag']}` since {entry['since']}, by @{entry['by']}): "
+                "the next updater run moves it forward."
+            )
             return 0
         if len(argv) == 3 and argv[1] == "add-ref" and command == "/add-ref":
             after = body.replace("\r\n", "\n").split(line, 1)[-1]

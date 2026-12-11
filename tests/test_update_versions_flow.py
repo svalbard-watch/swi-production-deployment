@@ -306,12 +306,28 @@ def test_apply_change_refuses_when_the_line_is_gone(tmp_path):
 
 def test_load_config(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
-    assert uv.load_config() == {"ignore": [], "images": {}}
+    assert uv.load_config() == {"ignore": [], "images": {}, "holds": {}}
     (tmp_path / ".github").mkdir()
     (tmp_path / uv.CONFIG_PATH).write_text("ignore:\nimages:\n")
-    assert uv.load_config() == {"ignore": [], "images": {}}
+    assert uv.load_config() == {"ignore": [], "images": {}, "holds": {}}
     (tmp_path / uv.CONFIG_PATH).write_text("ignore: [redis]\nimages:\n  traefik: {release_notes_repo: t/t}\n")
-    assert uv.load_config() == {"ignore": ["redis"], "images": {"traefik": {"release_notes_repo": "t/t"}}}
+    assert uv.load_config() == {
+        "ignore": ["redis"],
+        "images": {"traefik": {"release_notes_repo": "t/t"}},
+        "holds": {},
+    }
+
+
+def test_load_config_reads_the_holds_with_or_without_the_config(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / ".github").mkdir()
+    held = {"redis": {"tag": "7.4-alpine", "reason": "cache bug", "by": "louis", "since": "2026-12-11"}}
+    (tmp_path / uv.HOLDS_PATH).write_text(json.dumps(held))
+    assert uv.load_config()["holds"] == held
+    (tmp_path / uv.CONFIG_PATH).write_text("ignore: []\n")
+    assert uv.load_config()["holds"] == held
+    (tmp_path / uv.HOLDS_PATH).write_text("null")
+    assert uv.load_config()["holds"] == {}
 
 
 @pytest.mark.parametrize("actions, prefix", [("true", "::warning::"), (None, "WARNING: ")])
@@ -381,6 +397,14 @@ def test_check_reports_every_image(registry):
         "ignored (config)",
     ]
     assert registry.count(("registry-1.docker.io", "library/nginx")) == 1  # tags cached
+
+
+def test_check_leaves_a_held_image_alone(registry):
+    held = {"redis": {"tag": "7.4-alpine", "reason": "cache bug", "by": "louis", "since": "2026-12-11"}}
+    changes, rows = uv.check(IMAGES[:2], {**CONFIG, "holds": held})
+    assert [c["name"] for c in changes] == ["ghcr.io/svalbard-watch/swi-metobs-backend"]
+    assert rows[1] == ("stack.yml", "redis", "7.4-alpine", "held at 7.4-alpine by @louis: cache bug")
+    assert ("registry-1.docker.io", "library/redis") not in registry  # no registry call
 
 
 @pytest.mark.parametrize(
