@@ -8,7 +8,11 @@ on:
 
 jobs:
   release:
-    if: github.event_name == 'workflow_dispatch' || github.event.pull_request.merged == true
+    # A release is the promotion pre-prod -> main. Any other PR into main (a workflow backport,
+    # later a rollback) must not cut a release or the next staging branch (which needs this job).
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (github.event.pull_request.merged == true && github.event.pull_request.head.ref == 'pre-prod')
     runs-on: ubuntu-latest
     permissions:
       contents: write
