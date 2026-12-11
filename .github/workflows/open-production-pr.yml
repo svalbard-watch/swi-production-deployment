@@ -43,9 +43,20 @@ jobs:
             echo "EOF"
           } >> "$GITHUB_OUTPUT"
 
+      - name: App token (PRs and pushes by the App start CI without an approval)
+        id: app
+        continue-on-error: true # without it, the built-in token is used (CI then waits for an approval)
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          client-id: ${{ vars.SWI_APP_CLIENT_ID }}
+          private-key: ${{ secrets.SWI_APP_PRIVATE_KEY }}
+          repositories: ${{ github.event.repository.name }}
+          permission-pull-requests: write
+          permission-contents: read
+
       - name: Open or update the promotion PR
         env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_TOKEN: ${{ steps.app.outputs.token || secrets.GITHUB_TOKEN }}
           TITLE: "Promote ${{ steps.version.outputs.version }} to production"
           BODY: ${{ steps.summary.outputs.body }}
         run: |

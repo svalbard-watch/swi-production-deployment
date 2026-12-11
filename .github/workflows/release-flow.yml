@@ -180,11 +180,37 @@ jobs:
       contents: write
       actions: write
     steps:
+      - name: App token (PRs and pushes by the App start CI without an approval)
+        id: app
+        continue-on-error: true # without it, the built-in token is used (CI then waits for an approval)
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          client-id: ${{ vars.SWI_APP_CLIENT_ID }}
+          private-key: ${{ secrets.SWI_APP_PRIVATE_KEY }}
+          repositories: ${{ github.event.repository.name }}
+          permission-contents: write
+
+      - name: Commit identity
+        id: who
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+          APP_SLUG: ${{ steps.app.outputs.app-slug }}
+        run: |
+          if [ -n "$GH_TOKEN" ]; then
+            id=$(gh api "users/${APP_SLUG}%5Bbot%5D" --jq .id)
+            echo "name=${APP_SLUG}[bot]" >> "$GITHUB_OUTPUT"
+            echo "email=${id}+${APP_SLUG}[bot]@users.noreply.github.com" >> "$GITHUB_OUTPUT"
+          else
+            echo "name=github-actions[bot]" >> "$GITHUB_OUTPUT"
+            echo "email=41898282+github-actions[bot]@users.noreply.github.com" >> "$GITHUB_OUTPUT"
+          fi
+
       - name: Checkout main  # zizmor: ignore[artipacked] credentials needed: EndBug/add-and-commit pushes the new staging branch
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           ref: main
           fetch-depth: 0
+          token: ${{ steps.app.outputs.token || secrets.GITHUB_TOKEN }}
 
       - name: Delete the just-shipped staging branch
         # Reconstructing the branch name from info/version.json.release isn't
@@ -252,11 +278,17 @@ jobs:
         uses: EndBug/add-and-commit@a94899bca583c204427a224a7af87c02f9b325d5 # v9
         with:
           add: "info/version.json info/.release-baseline.json"
-          default_author: github_actions
+          author_name: ${{ steps.who.outputs.name }}
+          author_email: ${{ steps.who.outputs.email }}
+          committer_name: ${{ steps.who.outputs.name }}
+          committer_email: ${{ steps.who.outputs.email }}
           new_branch: "staging/${{ steps.next.outputs.new_version }}"
           message: "Start release cycle ${{ steps.next.outputs.new_version }}"
 
       - name: Trigger the pre-prod promotion PR check
+        # Only needed when the App token was missing: a push by the App starts
+        # ensure-preprod-pr.yml by itself.
+        if: steps.app.outputs.token == ''
         # The push above is authored by the default GITHUB_TOKEN, and GitHub never
         # fires another workflow's push trigger off a GITHUB_TOKEN-authored push (the
         # same anti-recursion guard that kept docker-build-push.yml from firing after

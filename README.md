@@ -215,6 +215,11 @@ The backend's own README lists every variable and how it stays within GitHub's r
    and cuts the next `staging/X.Y.Z+1` cycle - all with no manual steps beyond the two
    promotion-PR merges.
 
+The bot work in these steps (opening the promotion PRs, the `[BOT] Update services version`
+commits, the new staging branch, the pre-prod sync after a release) is done by the
+`polar-night-shift` App, not the built-in `GITHUB_TOKEN`: PRs and pushes by the App start CI
+by themselves, while those by `github-actions[bot]` wait for someone to approve the runs.
+
 See `.github/workflows/` for the workflows implementing each step, and
 `traefik-testing/readme.md` for how to exercise the stack locally before relying on the
 smoke test alone.
