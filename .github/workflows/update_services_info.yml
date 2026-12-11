@@ -54,8 +54,26 @@ jobs:
             echo "date_updated=false" >> "$GITHUB_OUTPUT"
           fi
 
+      # pre-prod only receives promotion PRs, and its ruleset refuses direct pushes (GH013).
+      # The job still runs there, because main's ruleset requires this check on the
+      # pre-prod -> main PR. A stale release date is expected after a promotion
+      # (release-flow.yml dates the release on main); stale versions are not: they mean
+      # the staging branch was promoted before its info commit.
+      - name: Check pre-prod without committing
+        if: github.ref_name == 'pre-prod'
+        env:
+          VERSION_UPDATED: ${{ steps.run-script.outputs.version-updated }}
+        run: |
+          if [ "$VERSION_UPDATED" = "true" ]; then
+            echo "::error::info/version.json is out of date on pre-prod. Update it on the staging branch, then promote again."
+            exit 1
+          fi
+          echo "pre-prod info is up to date; nothing is committed here (the release date is set on main)." >> "$GITHUB_STEP_SUMMARY"
+
       - name: Commit changes
-        if: steps.run-script.outputs.version-updated == 'true' || steps.update_date.outputs.date_updated == 'true'
+        if: >-
+          github.ref_name != 'pre-prod' &&
+          (steps.run-script.outputs.version-updated == 'true' || steps.update_date.outputs.date_updated == 'true')
         uses: EndBug/add-and-commit@a94899bca583c204427a224a7af87c02f9b325d5 # v9
         with:
           add: "info/version.json"
