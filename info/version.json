@@ -6,7 +6,7 @@
   "components": {
     "swi-mapproxy": {
       "url": "https://github.com/svalbard-watch/swi-mapproxy",
-      "version": "trixie-p3.13-mp8.1.1-0.0.25"
+      "version": "trixie-p3.13-mp8.1.1-0.0.26"
     },
     "swi-mapcache-seaice": {
       "url": "https://github.com/svalbard-watch/swi-mapcache-seaice",
@@ -14,7 +14,7 @@
     },
     "swi-avalanche-caching": {
       "url": "https://github.com/svalbard-watch/swi-avalanche-caching",
-      "version": "0.3.1"
+      "version": "0.3.2"
     },
     "swi-metobs-backend": {
       "url": "https://github.com/svalbard-watch/swi-metobs-backend",

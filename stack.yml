@@ -89,7 +89,7 @@ services:
   # MapProxy WMTS server, plus the sea-ice and avalanche cron caching jobs it depends on.
 
   mapproxy-server:
-    image: ghcr.io/svalbard-watch/swi-mapproxy:trixie-p3.13-mp8.1.1-0.0.25
+    image: ghcr.io/svalbard-watch/swi-mapproxy:trixie-p3.13-mp8.1.1-0.0.26
     cap_drop: [ALL]
     volumes:
       - map-data:/mapproxy/data
@@ -209,7 +209,7 @@ services:
       - internal
 
   CRON_avalanche_cache:
-    image: ghcr.io/svalbard-watch/swi-avalanche-caching:0.3.1
+    image: ghcr.io/svalbard-watch/swi-avalanche-caching:0.3.2
     cap_drop: [ALL]
     deploy:
       labels:
