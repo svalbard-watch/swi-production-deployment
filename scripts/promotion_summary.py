@@ -1,12 +1,14 @@
 """Markdown body for the promotion PRs (staging -> pre-prod, and pre-prod -> main).
 
 Usage: promotion_summary.py [--production] <base-version.json> <head-version.json> [<baseline.json>]
-                            [--rollbacks <rollbacks.json> --prod-stack <stack.yml> --head-stack <stack.yml>]
+                            [--rollbacks <rollbacks.json> --prod-version <version.json>
+                             --prod-stack <stack.yml> --head-stack <stack.yml>]
 
 --production marks the pre-prod -> main PR, where /name and /add-ref are no longer available.
---rollbacks (main's info/rollbacks.json) with production's and the PR head's stack.yml adds a
-"Rolled back in production" warning for each service that production still runs below the
-rolled-back version while this PR brings that version, or a newer one, back.
+--rollbacks (main's info/rollbacks.json) with production's version.json and stack.yml and the
+PR head's stack.yml adds a "Rolled back in production" warning: for each service that
+production still runs below the rolled-back version while this PR brings that version, or a
+newer one, back; and for a full deployment rollback until the next normal promotion.
 The text is written by polar-night-shift (scripts/polar_voice.py): plain facts, a short quote.
 
 Compares the component versions of main (base) with pre-prod (head) and prints a table, so
@@ -44,49 +46,24 @@ def _tick(value):
     return f"`{value}`" if value else "-"
 
 
-def _at_or_above(tag, ref, pattern=None):
-    """True when `tag` is the same kind of tag as `ref` and not older."""
-    if tag == ref:
-        return True
-    return rollback.is_older(ref, tag, pattern)
-
-
-def rollback_warnings(rollbacks, prod_stack, head_stack, patterns):
-    """One row per service whose rollback this PR would undo: production still runs below
-    the version that was rolled back, and the PR head brings it (or newer) back. Only the
-    latest rollback of each service counts."""
-    prod, head = rollback.service_images(prod_stack), rollback.service_images(head_stack)
-    latest = {}
-    for entry in rollbacks:
-        latest[entry["service"]] = entry
-    rows = []
-    for service, e in latest.items():
-        head_image, prod_image = head.get(service), prod.get(service)
-        if not isinstance(head_image, str) or not isinstance(prod_image, str):
-            continue
-        repo = e["repository"]
-        if rollback.repository(head_image) != repo or rollback.repository(prod_image) != repo:
-            continue
-        head_tag, prod_tag = rollback.tag_of(head_image), rollback.tag_of(prod_image)
-        if head_tag is None or prod_tag is None:
-            continue
-        pattern = (patterns.get(repo) or {}).get("tag_pattern")
-        if _at_or_above(head_tag, e["from"], pattern) and rollback.is_older(prod_tag, e["from"], pattern):
-            shared = sorted(
-                s for s, i in head.items() if s != service and isinstance(i, str) and rollback.repository(i) == repo
-            )
-            rows.append(dict(e, head=head_tag, shared=shared))
-    return rows
-
-
 def _cell(text):
     return rollback.update_versions.neutralize_mentions(str(text)).replace("|", "\\|").replace("\n", " ")
 
 
-def warning_lines(rows):
-    lines = [
-        "### ⚠ Rolled back in production",
-        "",
+def warning_lines(rows, deployment=None):
+    lines = ["### ⚠ Rolled back in production", ""]
+    if deployment:
+        d = deployment["deployment"]
+        lines += [
+            f"The **full deployment** was rolled back from {d['from']} to {d['to']} in {deployment['release']} "
+            f"({deployment['date']}): {_cell(deployment['reason'])}",
+            "",
+            "This PR brings back a newer stack.yml, settings included. Check that the problem is fixed before merging.",
+            "",
+        ]
+    if not rows:
+        return lines
+    lines += [
         "Production was rolled back for these services, and this PR brings the rolled-back version, "
         "or a newer one, back. Check that the problem is fixed before merging.",
         "",
@@ -96,18 +73,18 @@ def warning_lines(rows):
     for r in rows:
         lines.append(
             f"| `{r['service']}` | `{r['repository']}` | `{r['head']}` | "
-            f"`{r['from']}` -> `{r['to']}` in {r['release']} ({r['date']}) | {_cell(r['reason'])} |"
+            f"`{r['from']}` -> {_tick(r['to'])} in {r['release']} ({r['date']}) | {_cell(r['reason'])} |"
         )
     lines.append("")
     for r in rows:
-        hint = f"- To keep `{r['service']}` back: `/hold {r['image']} {r['to']} <reason>`."
+        hint = f"- To keep `{r['service']}` back: `/hold {r['image']} {r['prod']} <reason>`."
         if r["shared"]:
             hint += " `/hold` pins the image for every service, also " + ", ".join(f"`{s}`" for s in r["shared"]) + "."
         lines.append(hint)
     return lines + [""]
 
 
-def build_summary(base, head, baseline=None, production=False, warnings=None):
+def build_summary(base, head, baseline=None, production=False, warnings=None, deployment=None):
     old, new = _components(base), _components(head)
     rows = []
     for name in sorted(set(old) | set(new)):
@@ -132,8 +109,8 @@ def build_summary(base, head, baseline=None, production=False, warnings=None):
         f"`{base.get('release')}` today; this brings `{release}` ({head.get('release_date', 'no date')}).",
         "",
     ]
-    if warnings:
-        lines += warning_lines(warnings)
+    if warnings or deployment:
+        lines += warning_lines(warnings or [], deployment)
 
     if baseline is not None:
         deciding = [
@@ -211,7 +188,7 @@ def maintainer_help(production):
     return "\n".join(lines)
 
 
-VALUE_FLAGS = ("--rollbacks", "--prod-stack", "--head-stack")
+VALUE_FLAGS = ("--rollbacks", "--prod-version", "--prod-stack", "--head-stack")
 
 
 def main(argv):
@@ -229,15 +206,14 @@ def main(argv):
         return 2
     base, head = (json.loads(Path(p).read_text(encoding="utf-8")) for p in args[:2])
     baseline = json.loads(Path(args[2]).read_text(encoding="utf-8")) if len(args) == 3 else None
-    warnings = None
+    warnings = deployment = None
     if len(options) == len(VALUE_FLAGS):
-        warnings = rollback_warnings(
-            json.loads(Path(options["--rollbacks"]).read_text(encoding="utf-8")),
-            Path(options["--prod-stack"]).read_text(encoding="utf-8"),
-            Path(options["--head-stack"]).read_text(encoding="utf-8"),
-            rollback.update_versions.load_config()["images"],
-        )
-    sys.stdout.write(build_summary(base, head, baseline, production, warnings))
+        texts = {flag: Path(path).read_text(encoding="utf-8") for flag, path in options.items()}
+        events, prod, new = json.loads(texts["--rollbacks"]), texts["--prod-stack"], texts["--head-stack"]
+        warnings = rollback.rollback_warnings(events, prod, new, rollback.update_versions.load_config()["images"])
+        if new != prod:
+            deployment = rollback.active_deployment_rollback(events, json.loads(texts["--prod-version"])["release"])
+    sys.stdout.write(build_summary(base, head, baseline, production, warnings, deployment))
     return 0
 
 

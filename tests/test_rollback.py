@@ -1,8 +1,9 @@
-"""scripts/rollback.py: roll back one service (prepare), release notes, staging realign."""
+"""scripts/rollback.py: roll back services or the full deployment, notes, realign, merge-check."""
 
 import datetime
 import json
 import sys
+import urllib.error
 from pathlib import Path
 
 import pytest
@@ -70,11 +71,25 @@ def version_json(release, **components):
     }
 
 
+def change(service, old, new, repository="nginx"):
+    return {"service": service, "image": repository.rsplit("/", 1)[-1], "repository": repository, "from": old, "to": new}
+
+
+def event(release, *services, deployment=None):
+    return {
+        "release": release, "date": "2026-12-12", "reason": "502s", "actor": "y",
+        "deployment": deployment and {"from": deployment[0], "to": deployment[1]}, "services": list(services),
+    }
+
+
+NGINX_CHANGE = change("titiler-cache", "1.31-alpine-slim", "1.29-alpine-slim")
+
+
 @pytest.fixture
 def repo(tmp_path, monkeypatch):
     """A checkout of main: stack.yml, info/version.json, the updater config."""
     monkeypatch.chdir(tmp_path)
-    (tmp_path / "stack.yml").write_text(STACK, encoding="utf-8")
+    (tmp_path / "stack.yml").write_text(STACK, encoding="utf-8", newline="\n")
     (tmp_path / "info").mkdir()
     (tmp_path / "info/version.json").write_text(
         json.dumps(version_json("3.0.0", **{"swi-mapproxy": "trixie-p3.13-mp8.1.1-0.0.25", "swi-metobs-backend": "3.6.3"}))
@@ -86,7 +101,7 @@ def repo(tmp_path, monkeypatch):
 
 
 def plan(service="titiler-cache", version="1.29-alpine-slim", reason="502s on every tile", releases=None):
-    return rollback.plan(service, version, reason, "LouisPauchet", TODAY, releases or {}, fake_tags)
+    return rollback.plan([(service, version)], reason, "LouisPauchet", TODAY, releases or {}, fake_tags)
 
 
 # ---- set_service_tag -------------------------------------------------------------------
@@ -171,22 +186,19 @@ def test_read_releases(tmp_path):
 
 def test_plan(repo):
     result = plan()
-    assert result["entry"] == {
-        "service": "titiler-cache",
-        "image": "nginx",
-        "repository": "nginx",
-        "from": "1.31-alpine-slim",
-        "to": "1.29-alpine-slim",
+    assert result["event"] == {
         "release": "3.0.1",
         "date": "2026-12-12",
         "reason": "502s on every tile",
         "actor": "LouisPauchet",
+        "deployment": None,
+        "services": [NGINX_CHANGE],
     }
     assert result["branch"] == "rollback/titiler-cache-1.29-alpine-slim"
     assert result["title"] == "Rollback titiler-cache to 1.29-alpine-slim (3.0.1)"
     assert '+    image: "nginx:1.29-alpine-slim"' in result["diff"]
     assert result["notes"] == [
-        "Also uses this image and keeps its tag: `edge`. "
+        "Also uses `nginx` and keeps its tag: `edge`. "
         "info/version.json keeps one version per image, so it may still show the other tag."
     ]
     assert (repo / "stack.yml").read_text() == STACK  # nothing written
@@ -195,8 +207,8 @@ def test_plan(repo):
 def test_plan_default_version_and_pattern(repo):
     releases = {"2.0.9": stack_with(**{"mapproxy-server": f"{MAPPROXY}:trixie-p3.13-mp8.1.1-0.0.24"})}
     result = plan("mapproxy-server", "", releases=releases)
-    assert result["entry"]["to"] == "trixie-p3.13-mp8.1.1-0.0.24"
-    assert result["entry"]["image"] == "swi-mapproxy"
+    assert result["event"]["services"][0]["to"] == "trixie-p3.13-mp8.1.1-0.0.24"
+    assert result["event"]["services"][0]["image"] == "swi-mapproxy"
     assert result["notes"] == []
 
 
@@ -255,8 +267,9 @@ def test_apply_writes_the_rollback(repo):
     assert data["prerelease_type"] is None
     assert data["components"]["swi-metobs-backend"]["version"] == "3.6.2"
     rollback.apply(plan(), TODAY)
-    entries = json.loads((repo / "info/rollbacks.json").read_text())
-    assert [e["service"] for e in entries] == ["met-public-api", "titiler-cache"]
+    events = json.loads((repo / "info/rollbacks.json").read_text())
+    assert [e["services"][0]["service"] for e in events] == ["met-public-api", "titiler-cache"]
+    assert [e["release"] for e in events] == ["3.0.1", "3.0.2"]
 
 
 def test_pr_body(repo):
@@ -267,7 +280,7 @@ def test_pr_body(repo):
     assert "| `titiler-cache` | `nginx` | `1.31-alpine-slim` | `1.29-alpine-slim` |" in body
     assert "**Reason:** breaks `@someone`'s tiles" in body
     assert "releases **3.0.1** straight from `main`" in body
-    assert "> Also uses this image and keeps its tag: `edge`." in body
+    assert "> Also uses `nginx` and keeps its tag: `edge`." in body
     assert "polar-night-shift</sub>" in body
 
 
@@ -279,12 +292,21 @@ def test_pr_body_without_notes(repo):
 
 
 def test_release_notes():
-    entries = [
-        {"service": "a", "repository": "r", "from": "2", "to": "1", "release": "3.0.1", "reason": "old", "actor": "x", "date": "d"},
-        {"service": "b", "repository": "nginx", "from": "1.31", "to": "1.29", "release": "3.0.1", "reason": "502s", "actor": "y", "date": "2026-12-12"},
+    events = [
+        event("3.0.1", change("a", "2", "1")),
+        event("3.0.2", change("a", "2", "1"), change("b", "1.31", None)),
+        event("3.0.3", change("new", None, "5"), deployment=("3.0.2", "3.0.0")),
+        event("3.0.4", deployment=("3.0.3", "2.9.0")),
     ]
-    assert rollback.release_notes(entries, "3.0.1") == "Rollback of b (nginx) 1.31 -> 1.29: 502s (by y, 2026-12-12)."
-    assert rollback.release_notes(entries, "3.0.2") is None
+    assert rollback.release_notes(events, "3.0.1") == "Rollback of a (nginx) 2 -> 1: 502s (by y, 2026-12-12)."
+    assert rollback.release_notes(events, "3.0.2") == (
+        "Rollback of 2 services: 502s (by y, 2026-12-12).\n\n- a (nginx) 2 -> 1\n- b (nginx) 1.31 -> not deployed"
+    )
+    assert rollback.release_notes(events, "3.0.3") == (
+        "Rollback of the full deployment 3.0.2 -> 3.0.0: 502s (by y, 2026-12-12).\n\n- new (nginx) not deployed -> 5"
+    )
+    assert rollback.release_notes(events, "3.0.4") == "Rollback of the full deployment 3.0.3 -> 2.9.0: 502s (by y, 2026-12-12)."
+    assert rollback.release_notes(events, "9.9.9") is None
 
 
 @pytest.fixture
@@ -356,7 +378,7 @@ def test_cli_prepare_writes(repo, capsys):
     assert run(*PREPARE, "--releases-dir", str(releases)) == 0
     assert not capsys.readouterr().out.startswith("Dry run")
     assert '"nginx:1.29-alpine-slim"' in (repo / "stack.yml").read_text()
-    assert json.loads((repo / "info/rollbacks.json").read_text())[0]["to"] == "1.29-alpine-slim"
+    assert json.loads((repo / "info/rollbacks.json").read_text())[0]["services"][0]["to"] == "1.29-alpine-slim"
 
 
 def test_cli_prepare_refused(repo, capsys):
@@ -365,9 +387,9 @@ def test_cli_prepare_refused(repo, capsys):
 
 
 def test_cli_notes(repo, capsys):
-    rollback.write_rollbacks([{"service": "b", "repository": "nginx", "from": "1", "to": "0", "release": "3.0.1", "reason": "r", "actor": "y", "date": "d"}])
+    rollback.write_rollbacks([event("3.0.1", change("b", "1", "0"))])
     assert run("notes", "--version", "3.0.1") == 0
-    assert capsys.readouterr().out == "Rollback of b (nginx) 1 -> 0: r (by y, d).\n"
+    assert capsys.readouterr().out == "Rollback of b (nginx) 1 -> 0: 502s (by y, 2026-12-12).\n"
     assert run("notes", "--version", "9.9.9") == 3
     assert "No rollback recorded for release 9.9.9" in capsys.readouterr().out
 
@@ -480,3 +502,134 @@ def test_cli_merge_check(tmp_path, capsys):
     assert run("merge-check", *map(str, files), "--author", BOT, "--github-output", str(out_file)) == 0
     assert capsys.readouterr().out == "ready\n"
     assert out_file.read_text() == "ready=false\nready=true\n"
+
+
+# ---- several services ------------------------------------------------------------------
+
+
+def test_parse_targets():
+    assert rollback.parse_targets("a", " 1 ", "") == [("a", "1")]
+    assert rollback.parse_targets("a", "", "b=2.1, c  d=3") == [("a", ""), ("b", "2.1"), ("c", ""), ("d", "3")]
+    with pytest.raises(rollback.RollbackError, match="Named more than once: `a`"):
+        rollback.parse_targets("a", "1", "b, a=2")
+
+
+def test_cli_several_services(repo, capsys):
+    assert run(*PREPARE, "--version", "1.29-alpine-slim", "--also", "edge=1.27-alpine-slim, met-public-api=3.6.2") == 0
+    body = capsys.readouterr().out
+    assert "## ⏪ Rollback of 3 services in production" in body
+    assert "Also uses" not in body  # both nginx services are in the rollback
+    stack = (repo / "stack.yml").read_text()
+    assert '"nginx:1.29-alpine-slim"' in stack and "nginx:1.27-alpine-slim" in stack and f"{API}:3.6.2" in stack
+    events = json.loads((repo / "info/rollbacks.json").read_text())
+    assert len(events) == 1
+    assert [c["service"] for c in events[0]["services"]] == ["titiler-cache", "edge", "met-public-api"]
+    assert json.loads((repo / "info/version.json").read_text())["release"] == "3.0.1"
+
+
+def test_several_services_branch_and_title(repo):
+    result = rollback.plan([("redis", "8.10-alpine"), ("met-public-api", "3.6.2")], "r", "x", TODAY, {}, fake_tags)
+    assert result["branch"] == "rollback/3.0.1-2-services"
+    assert result["title"] == "Rollback redis, met-public-api (3.0.1)"
+
+
+def test_several_services_all_or_nothing(repo, capsys):
+    assert run(*PREPARE, "--version", "1.29-alpine-slim", "--also", "nope, redis=8.11-alpine") == 3
+    out = capsys.readouterr().out
+    assert "Unknown service `nope`" in out and "`redis:8.11-alpine` does not exist" in out
+    assert (repo / "stack.yml").read_text() == STACK
+
+
+def test_registry_error_is_a_refusal(repo):
+    def denied(registry, path):
+        raise urllib.error.HTTPError("https://ghcr.io", 403, "denied", {}, None)
+
+    with pytest.raises(rollback.RollbackError, match="Could not check `nginx:1.29-alpine-slim` in the registry"):
+        rollback.plan([("titiler-cache", "1.29-alpine-slim")], "r", "x", TODAY, {}, denied)
+
+
+# ---- full deployment -------------------------------------------------------------------
+
+OLD_STACK = (
+    STACK.replace("nginx:1.31", "nginx:1.29")
+    .replace("    deploy: {}\n", "    deploy: {replicas: 2}\n    environment: {A: '${OLD_VAR:-x}', B: '$${NOT_A_VAR}'}\n")
+    .replace("  pinned:\n    image: redis@sha256:abc\n", "  legacy:\n    image: redis:8.10-alpine\n")
+)
+FULL = ["prepare", "--service", rollback.FULL, "--reason", "maps are down", "--actor", "x", "--today", "2026-12-12"]
+
+
+def full(version="", releases=None):
+    return rollback.plan_deployment(version, "maps are down", "x", TODAY, releases or {}, fake_tags)
+
+
+def test_full_rollback_restores_the_whole_stack(repo, capsys):
+    releases = repo / "releases"
+    releases.mkdir()
+    (releases / "2.9.0.yml").write_text(OLD_STACK, encoding="utf-8", newline="\n")
+    out_file = repo / "out.txt"
+    assert run(*FULL, "--releases-dir", str(releases), "--github-output", str(out_file)) == 0
+    body = capsys.readouterr().out
+    assert (repo / "stack.yml").read_text(encoding="utf-8") == OLD_STACK
+    assert "## ⏪ Rollback of the full deployment in production" in body
+    assert "Production goes from **3.0.0** back to the stack of **2.9.0**." in body
+    assert "| `legacy` | `redis` | not deployed | `8.10-alpine` |" in body
+    assert "| `pinned` | `redis` | `redis@sha256:abc` | not deployed |" in body
+    assert "variables that production's stack does not: `OLD_VAR`." in body
+    assert "branch=rollback/deployment-2.9.0\n" in out_file.read_text()
+    saved = json.loads((repo / "info/rollbacks.json").read_text())[0]
+    assert saved["deployment"] == {"from": "3.0.0", "to": "2.9.0"}
+    assert [c["service"] for c in saved["services"]] == ["edge", "legacy", "pinned", "titiler-cache"]
+    assert json.loads((repo / "info/version.json").read_text())["release"] == "3.0.1"
+
+
+def test_full_rollback_of_settings_only(repo):
+    result = full(releases={"2.9.0": STACK.replace("deploy: {}", "deploy: {replicas: 2}")})
+    assert result["event"]["services"] == []
+    assert "No image changes: only settings in stack.yml go back." in rollback.pr_body(result)
+
+
+def test_full_rollback_default_skips_what_production_was_taken_off(repo):
+    (repo / "stack.yml").write_text(OLD_STACK, encoding="utf-8", newline="\n")
+    version = version_json("3.1.1")
+    version["prerelease_type"] = None
+    (repo / "info/version.json").write_text(json.dumps(version))
+    settings = OLD_STACK.replace("replicas: 2", "replicas: 9")  # 3.1.0: bad settings, same tags
+    oldest = OLD_STACK.replace("nginx:1.29", "nginx:1.27")
+    releases = {"3.1.1": OLD_STACK, "3.1.0": settings, "3.0.0": OLD_STACK, "2.9.0": oldest, "2.8.0": "services: ["}
+    rollback.write_rollbacks([event("3.1.1", deployment=("3.1.0", "3.0.0"))])
+    assert full(releases=releases)["event"]["deployment"] == {"from": "3.1.1", "to": "2.9.0"}
+    # a service rollback: skip the release that brings the bad tag back, unless it is asked for
+    rollback.write_rollbacks([event("3.1.1", NGINX_CHANGE)])
+    releases["3.1.0"] = STACK
+    assert full(releases={k: releases[k] for k in ("3.1.0", "2.9.0")})["event"]["deployment"]["to"] == "2.9.0"
+    asked = full("3.1.0", releases)
+    assert any(n.startswith("3.1.0 brings back a version that production was rolled back from: `titiler-cache`") for n in asked["notes"])
+
+
+@pytest.mark.parametrize(
+    "version, releases, message",
+    [
+        ("", {}, "No earlier release has a different stack.yml"),
+        ("", {"2.9.0": STACK}, "No earlier release has a different stack.yml"),
+        ("2.0.9", {"2.9.0": OLD_STACK, "3.0.5": OLD_STACK}, "`2.0.9` is not a past release with a stack.yml. Available: `2.9.0`."),
+        ("2.0.9", {}, "Available: none."),
+        ("2.9.0", {"2.9.0": STACK}, "Production already runs the stack.yml of `2.9.0`"),
+        ("2.9.0", {"2.9.0": STACK.replace("redis:8.12", "redis:8.01")}, "`redis:8.01-alpine` does not exist"),
+    ],
+)
+def test_full_rollback_refusals(repo, version, releases, message):
+    with pytest.raises(rollback.RollbackError) as error:
+        full(version, releases)
+    assert message in str(error.value)
+
+
+def test_full_rollback_takes_no_other_services(repo, capsys):
+    assert run(*FULL, "--also", "redis") == 3
+    assert "leave `also` empty" in capsys.readouterr().out
+
+
+def test_active_deployment_rollback():
+    whole, one = event("3.1.1", deployment=("3.1.0", "3.0.0")), event("3.1.2", NGINX_CHANGE)
+    assert rollback.active_deployment_rollback([whole, one], "3.1.2") is whole  # only rollbacks since
+    assert rollback.active_deployment_rollback([whole], "3.1.2") is None  # a normal release since
+    assert rollback.active_deployment_rollback([one], "3.1.2") is None

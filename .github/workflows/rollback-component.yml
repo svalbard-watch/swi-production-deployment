@@ -1,9 +1,13 @@
-name: Roll back one service
+name: Roll back production
 
-# Opens a PR to main that pins ONE stack service at an older image tag (see
-# scripts/rollback.py). Merging it releases the next patch straight from main, without a
-# staging cycle (release-flow.yml), and rollback-merge.yml merges it after one maintainer
-# approval and green checks. Another service on the same image keeps its tag.
+# Opens a PR to main that takes production back (see scripts/rollback.py):
+# - one service, or several (`also`), to an older image tag. Another service on the same
+#   image keeps its tag;
+# - or the full deployment: the whole stack.yml of a past release, tags and settings.
+# Merging it releases the next patch straight from main, without a staging cycle
+# (release-flow.yml), and rollback-merge.yml merges it after one maintainer approval and
+# green checks. One rollback PR at a time: each takes the next release number, so two open
+# ones would conflict. Put the services in one run instead.
 #
 # dry_run (the default) checks the rollback and shows the change in the job summary, but
 # pushes nothing. Needs main on the 3.0.0 layout (stack.yml): on the 2.0.9 compose.yml the
@@ -16,10 +20,11 @@ on:
   workflow_dispatch:
     inputs:
       service:
-        description: "Service to roll back (a service of stack.yml)"
+        description: "Service to roll back, or the full deployment"
         type: choice
         required: true
         options:
+          - full deployment
           - redis
           - mapproxy-server
           - CRON_seaice_cache
@@ -32,7 +37,12 @@ on:
           - elevation_api
           - frontend
       version:
-        description: "Tag to roll back to (empty: the newest older tag of this service in the past releases)"
+        description: "Service: the tag; full deployment: the release X.Y.Z (empty: the last older one)"
+        type: string
+        required: false
+        default: ""
+      also:
+        description: "More services in the same rollback, e.g. redis, frontend=2.12.0 (no tag: the last older one)"
         type: string
         required: false
         default: ""
@@ -85,15 +95,14 @@ jobs:
       - name: PIP Install
         run: pip install pyyaml
 
-      - name: Refuse a second rollback PR for the same service
+      - name: Refuse a second open rollback PR
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          SERVICE: ${{ inputs.service }}
         run: |
           open=$(gh pr list --repo "$GITHUB_REPOSITORY" --state open --limit 200 --json number,headRefName \
-            | jq -r --arg p "rollback/$SERVICE-" '[.[] | select(.headRefName | startswith($p)) | "#\(.number)"] | join(", ")')
+            | jq -r '[.[] | select(.headRefName | startswith("rollback/")) | "#\(.number)"] | join(", ")')
           if [ -n "$open" ]; then
-            echo "::error::A rollback PR for $SERVICE is already open ($open). Merge or close it first."
+            echo "::error::A rollback PR is already open ($open). Merge or close it first; several services can go in one rollback."
             exit 1
           fi
 
@@ -112,11 +121,12 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}  # ghcr.io tags of private packages
           SERVICE: ${{ inputs.service }}
           VERSION: ${{ inputs.version }}
+          ALSO: ${{ inputs.also }}
           REASON: ${{ inputs.reason }}
           ACTOR: ${{ github.actor }}
           DRY_RUN: ${{ inputs.dry_run }}
         run: |
-          args=(prepare --service "$SERVICE" --version "$VERSION" --reason "$REASON" --actor "$ACTOR"
+          args=(prepare --service "$SERVICE" --version "$VERSION" --also "$ALSO" --reason "$REASON" --actor "$ACTOR"
                 --releases-dir "$RUNNER_TEMP/releases" --body-file "$RUNNER_TEMP/pr-body.md"
                 --github-output "$GITHUB_OUTPUT")
           if [ "$DRY_RUN" = "true" ]; then args+=(--dry-run); fi
@@ -162,7 +172,7 @@ jobs:
           git commit -m "$TITLE" -m "$REASON"
           git push origin "HEAD:refs/heads/$BRANCH"
           gh label create rollback --color D93F0B --force \
-            --description "Rolls one service of production back (rollback-component.yml)"
+            --description "Rolls production back (rollback-component.yml)"
           url=$(gh pr create --base main --head "$BRANCH" --title "$TITLE" \
             --body-file "$RUNNER_TEMP/pr-body.md" --label rollback)
           echo "Opened $url" | tee -a "$GITHUB_STEP_SUMMARY"
