@@ -12,6 +12,7 @@ HOST = "swi.example.org"
 # router: (limit class, has an in-flight cap, asks for the staging password)
 ROUTERS = {
     "mapproxy-server": ("tiles", False, True),
+    "mapproxy-revalidate": ("tiles", False, True),
     "titiller": ("tiles", True, True),
     "metobs": ("api", True, True),
     "oeapi": ("api", True, True),
@@ -136,6 +137,33 @@ class RoutesTest(unittest.TestCase):
         self.assertLess(priority["metobs-inst"], priority["frontend-umami"])
         deny, _ = traefik()
         self.assertGreater(int(deny["swi-deny"]["priority"]), max(priority.values()))
+
+    def test_sea_ice_and_avalanche_keep_their_own_cache_headers(self):
+        routers, middlewares = public_routers()
+        for twin in ("", "-inst"):
+            default = routers[f"mapproxy-server{twin}"]["middlewares"]
+            revalidate = routers[f"mapproxy-revalidate{twin}"]["middlewares"]
+            with self.subTest(twin):
+                self.assertEqual(revalidate, [m for m in default if m != "mapproxycache"])
+                self.assertIn("mapproxycache", default)
+        setting = [name for name, options in middlewares.items()
+                   if "headers.customresponseheaders.Cache-Control" in options]
+        self.assertEqual(setting, ["mapproxycache"])
+
+    def test_only_the_sea_ice_and_avalanche_paths_revalidate(self):
+        routers, _ = public_routers()
+        pattern = re.search(r"PathRegexp\(`([^`]+)`\)", routers["mapproxy-revalidate"]["rule"]).group(1)
+        for path, expected in (
+            ("/mapserver/wmts/met_icechart/webmercator/5/1/2.png", True),
+            ("/mapserver/wmts/avalanche-forecast-0/webmercator/5/1/2.png", True),
+            ("/mapserver/metadata/avalanche-forecast-1/legend.json", True),
+            ("/mapserver/metadata/met_icechart/legend.html", True),
+            ("/mapserver/wmts/1.0.0/WMTSCapabilities.xml", False),
+            ("/mapserver/wmts/another_layer/webmercator/5/1/2.png", False),
+            ("/mapserver/wmts/avalanche-forecast-2/webmercator/5/1/2.png", False),
+        ):
+            with self.subTest(path):
+                self.assertEqual(bool(re.search(pattern, path)), expected)
 
     def test_institution_routes_match_nobody_until_a_rule_is_set(self):
         routers, _ = public_routers()

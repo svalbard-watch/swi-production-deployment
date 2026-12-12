@@ -269,6 +269,22 @@ jobs:
           fi
           echo "OK: every path reaches its service"
 
+      - name: Cache headers check
+        # Traefik sets the cache lifetime on MapProxy's answers, but not on sea ice and avalanche.
+        run: |
+          set -euo pipefail
+          cache() { curl -k -s -D - -o /dev/null "https://portal.localhost/mapserver/$1" | tr -d '\r' | grep -i '^cache-control:' || true; }
+          cache wmts/1.0.0/WMTSCapabilities.xml | grep -q 'max-age=60' \
+            || { echo "FAIL: other MapProxy answers lost max-age=60"; exit 1; }
+          for path in metadata/met_icechart/legend.html metadata/avalanche-forecast-0/legend.html \
+                      wmts/met_icechart/webmercator/3/4/1.png; do
+            header=$(cache "$path")
+            if echo "$header" | grep -q 'max-age=60'; then
+              echo "FAIL: Traefik overwrites the cache header of $path: $header"; exit 1
+            fi
+            echo "OK: $path keeps MapProxy's header: ${header:-none}"
+          done
+
       - name: Traefik accepts every router and middleware
         # A label Traefik can't parse or an unknown option only shows up here (or as a 404 later).
         run: |
@@ -341,7 +357,7 @@ jobs:
           # new label set once the replacement task is healthy (and polls the Swarm API), so
           # the gate does not appear on every host at the same moment. Wait per URL, not just
           # for the portal, before asserting.
-          for url in https://portal.localhost/ https://portal.localhost/mapserver/ https://portal.localhost/tiles/openapi.json https://portal.localhost/api/health https://portal.localhost/oeapi/; do
+          for url in https://portal.localhost/ https://portal.localhost/mapserver/ https://portal.localhost/tiles/openapi.json https://portal.localhost/api/health https://portal.localhost/oeapi/ https://portal.localhost/mapserver/metadata/met_icechart/legend.html; do
             for _ in $(seq 1 60); do
               anon=$(curl -k -s -o /dev/null -w '%{http_code}' "$url")
               [ "$anon" = "401" ] && break

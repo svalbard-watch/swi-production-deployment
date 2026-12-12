@@ -119,10 +119,13 @@ services:
         - "traefik.http.middlewares.mapproxycors.headers.accesscontrolalloworiginlist=${CORS_ALLOWED_ORIGINS?Variable not set}"
         - "traefik.http.middlewares.mapproxycors.headers.accesscontrolallowcredentials=true"
 
+        # Cache lifetime of the tiles, legends and capabilities, except sea ice and avalanche
+        # (see the revalidate router below), whose own headers must reach the browser.
+        - "traefik.http.middlewares.mapproxycache.headers.customresponseheaders.Cache-Control=public, max-age=60, s-maxage=60"
+
         # Additional headers middleware
         - "traefik.http.middlewares.mapproxyheaders.headers.customrequestheaders.X-Forwarded-Proto=http"
         - "traefik.http.middlewares.mapproxyheaders.headers.customrequestheaders.X-Forwarded-Host=${SWI_FRONTEND_HOST?Variable not set}"
-        - "traefik.http.middlewares.mapproxyheaders.headers.customresponseheaders.Cache-Control=public, max-age=60, s-maxage=60"
         # MapProxy itself unconditionally emits Access-Control-Allow-Origin: * on every
         # response (confirmed directly against the backend, bypassing Traefik) -
         # unrelated to mapproxy.yaml, it's MapProxy's own built-in default. Response
@@ -139,7 +142,7 @@ services:
 
         # Apply middlewares
         - "traefik.http.routers.mapproxy-server.priority=20"
-        - "traefik.http.routers.mapproxy-server.middlewares=swi-source-${SWI_EDGE:-direct},mapproxycors,mapproxyheaders,swi-sechdrs,swi-ratelimit-tiles-${SWI_EDGE:-direct},${SWI_AUTH_MIDDLEWARE:-swi-open},mapserver-stripprefix"
+        - "traefik.http.routers.mapproxy-server.middlewares=swi-source-${SWI_EDGE:-direct},mapproxycors,mapproxyheaders,swi-sechdrs,swi-ratelimit-tiles-${SWI_EDGE:-direct},${SWI_AUTH_MIDDLEWARE:-swi-open},mapproxycache,mapserver-stripprefix"
         # Institution networks: same route, higher limits.
         - "traefik.http.routers.mapproxy-server-inst.rule=Host(`${SWI_FRONTEND_HOST?Variable not set}`) && PathPrefix(`/mapserver/`) && (${SWI_INSTITUTION_RULE:-ClientIP(`192.0.2.1`)})"
         - "traefik.http.routers.mapproxy-server-inst.priority=21"
@@ -147,7 +150,26 @@ services:
         - "traefik.http.routers.mapproxy-server-inst.tls=true"
         - "traefik.http.routers.mapproxy-server-inst.tls.certresolver=${TRAEFIK_CERT_RESOLVER-letsencrypt}"
         - "traefik.http.routers.mapproxy-server-inst.service=mapproxy-server"
-        - "traefik.http.routers.mapproxy-server-inst.middlewares=swi-source-${SWI_EDGE:-direct},mapproxycors,mapproxyheaders,swi-sechdrs,swi-ratelimit-inst-tiles,${SWI_AUTH_MIDDLEWARE:-swi-open},mapserver-stripprefix"
+        - "traefik.http.routers.mapproxy-server-inst.middlewares=swi-source-${SWI_EDGE:-direct},mapproxycors,mapproxyheaders,swi-sechdrs,swi-ratelimit-inst-tiles,${SWI_AUTH_MIDDLEWARE:-swi-open},mapproxycache,mapserver-stripprefix"
+
+        # Sea ice and avalanche tiles and legends change when their jobs run. MapProxy sends
+        # "Cache-Control: no-cache" and an ETag for them, so browsers revalidate: the same chain
+        # as above, without mapproxycache, which would overwrite it.
+        - "traefik.http.routers.mapproxy-revalidate.rule=Host(`${SWI_FRONTEND_HOST?Variable not set}`) && PathRegexp(`^/mapserver/(wmts|metadata)/(met_icechart|avalanche-forecast-[01])/`)"
+        - "traefik.http.routers.mapproxy-revalidate.priority=30"
+        - "traefik.http.routers.mapproxy-revalidate.entrypoints=websecure"
+        - "traefik.http.routers.mapproxy-revalidate.tls=true"
+        - "traefik.http.routers.mapproxy-revalidate.tls.certresolver=${TRAEFIK_CERT_RESOLVER-letsencrypt}"
+        - "traefik.http.routers.mapproxy-revalidate.service=mapproxy-server"
+        - "traefik.http.routers.mapproxy-revalidate.middlewares=swi-source-${SWI_EDGE:-direct},mapproxycors,mapproxyheaders,swi-sechdrs,swi-ratelimit-tiles-${SWI_EDGE:-direct},${SWI_AUTH_MIDDLEWARE:-swi-open},mapserver-stripprefix"
+        # Institution networks: same route, higher limits.
+        - "traefik.http.routers.mapproxy-revalidate-inst.rule=Host(`${SWI_FRONTEND_HOST?Variable not set}`) && PathRegexp(`^/mapserver/(wmts|metadata)/(met_icechart|avalanche-forecast-[01])/`) && (${SWI_INSTITUTION_RULE:-ClientIP(`192.0.2.1`)})"
+        - "traefik.http.routers.mapproxy-revalidate-inst.priority=31"
+        - "traefik.http.routers.mapproxy-revalidate-inst.entrypoints=websecure"
+        - "traefik.http.routers.mapproxy-revalidate-inst.tls=true"
+        - "traefik.http.routers.mapproxy-revalidate-inst.tls.certresolver=${TRAEFIK_CERT_RESOLVER-letsencrypt}"
+        - "traefik.http.routers.mapproxy-revalidate-inst.service=mapproxy-server"
+        - "traefik.http.routers.mapproxy-revalidate-inst.middlewares=swi-source-${SWI_EDGE:-direct},mapproxycors,mapproxyheaders,swi-sechdrs,swi-ratelimit-inst-tiles,${SWI_AUTH_MIDDLEWARE:-swi-open},mapserver-stripprefix"
 
         # Sticky Session
         - "traefik.http.services.mapproxy-server.loadbalancer.sticky=true"

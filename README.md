@@ -159,6 +159,14 @@ the difference.
 Both serve everything on `SWI_FRONTEND_HOST`, split by path (see the top of `stack.yml`), so
 one DNS record per environment is enough and one basic-auth login covers the whole app.
 
+### Tile caching
+
+Traefik sends `Cache-Control: public, max-age=60` on MapProxy's answers. Sea ice
+(`met_icechart`) and avalanche (`avalanche-forecast-0`, `-1`) tiles and legends are the
+exception: they go through the `mapproxy-revalidate` router, which leaves MapProxy's own
+headers in place. That needs a `swi-mapproxy` image that sends `Cache-Control: no-cache`
+and an `ETag` for them; an older one lets browsers keep them for 72 hours.
+
 ### Rate limits
 
 Every public route is limited per visitor (an IPv4 address or an IPv6 /64), with 429 above the
