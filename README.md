@@ -306,6 +306,39 @@ change to it only takes effect once it is on `main`.
 head's `stack.yml`. The commands that change files push as the `polar-night-shift` App, so the
 PR checks run again. On `pre-prod` the App must be in the Pre-prod ruleset's bypass list.
 
+## Rollback of one service
+
+Rolls **one service** of production back to an older image tag without waiting for a staging
+cycle. Another service that uses the same image keeps its tag. It needs the 3.0.0 layout on
+`main` (`stack.yml`). On the 2.0.9 `compose.yml`, the only way back is the whole
+`release/2.0.9` branch.
+
+1. **Actions → Roll back one service** (`rollback-component.yml`): choose the service, give
+   the reason, and leave `version` empty to take the newest older tag that service ran in a
+   past `release/*`. `dry_run` is on by default: it checks the tag (it must exist in the
+   registry and be older than production's) and shows the change in the job summary. Run it
+   again with `dry_run` off to push `rollback/<service>-<tag>` and open the PR to `main`
+   (label `rollback`), as `polar-night-shift`.
+2. **The PR is a fast lane.** The smoke test, `run-script` and the Image security gate run as
+   usual. An older image may carry known CVEs: use `/ignore` if the rollback is still the
+   safer choice. It does not wait for an open `staging/*` PR. **One approval from a
+   maintainer** is enough: `rollback-merge.yml` merges it as the App once the required checks
+   are green. This needs the App in the Main ruleset's bypass list (`pull_request` mode).
+3. **The merge releases `X.Y.(Z+1)`** (`release-flow.yml`). The notes come from
+   `info/rollbacks.json`, which records every rollback (service, image, from, to, release,
+   date, reason, actor). Then:
+   - `pre-prod` is fast-forwarded to `main` if it holds nothing newer. Otherwise it keeps its
+     content and `main` becomes an ancestor (`git merge -s ours`).
+   - The open `staging/*` branch is renamed to `staging/X.Y.(Z+2)` (its PRs follow), its
+     baseline starts at the rollback release, and it gets `info/rollbacks.json`.
+4. **The rolled-back version stays in staging.** While production runs below it, every
+   promotion PR that brings it (or a newer tag) back shows a **⚠ Rolled back in production**
+   section. Keep it back with `/hold <image> <tag> <reason>` on the staging PR, or ship it
+   once the problem is fixed.
+
+The logic lives in `scripts/rollback.py` (`prepare`, `notes`, `realign`, `merge-check`),
+with tests in `tests/test_rollback.py`.
+
 ## Per-service repos
 
 The image-producing services use [release-please](https://github.com/googleapis/release-please)
