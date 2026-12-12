@@ -219,6 +219,9 @@ The bot work in these steps (opening the promotion PRs, the `[BOT] Update servic
 commits, the new staging branch, the pre-prod sync after a release) is done by the
 `polar-night-shift` App, not the built-in `GITHUB_TOKEN`: PRs and pushes by the App start CI
 by themselves, while those by `github-actions[bot]` wait for someone to approve the runs.
+The App also writes the image gate comment and the replies to PR commands. When its token
+cannot be made (fork and Dependabot PRs get no secrets), the built-in token writes them, as
+`github-actions[bot]`.
 
 See `.github/workflows/` for the workflows implementing each step, and
 `traefik-testing/readme.md` for how to exercise the stack locally before relying on the
