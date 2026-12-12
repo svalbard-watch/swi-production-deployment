@@ -159,6 +159,30 @@ requests and CORS preflights never carry them, so a password on the API hosts wo
 the app in direct mode. In proxy mode the browser only talks to the frontend host, so one
 login covers everything (the API/mapserver hosts stay password-protected too).
 
+### Cloudflare and blocking
+
+Both are off by default, and are set in Dokploy's environment (then redeploy). The full
+procedure, with the Cloudflare settings to prepare in advance, is the traffic escalation
+runbook (`docs/runbooks/traffic-escalation.md` in `swi-maintenance`).
+
+**Cloudflare (temporary use only).** To switch it on: set the DNS records to *Proxied*, wait
+5 minutes, then set `SWI_EDGE=cloudflare`. Every public router of this stack then refuses
+(403) requests that do not come from Cloudflare, and the rate limits count the visitor
+address from `Cf-Connecting-Ip`. To switch it off, in reverse: remove `SWI_EDGE`, then set
+the records back to *DNS only*. HTTPS is unchanged: set Cloudflare's SSL mode to
+*Full (strict)*, which accepts the Let's Encrypt certificates.
+
+**Deny-list.** `SWI_DENY_RULE` is a
+[Traefik rule](https://doc.traefik.io/traefik/reference/routing-configuration/http/routing/rules-and-priority/);
+requests it matches get a 403, on every host behind this Traefik:
+
+```sh
+SWI_DENY_RULE='ClientIP(`203.0.113.0/24`) || HeaderRegexp(`User-Agent`, `(?i)badbot`)'
+```
+
+`ClientIP` sees the address that connects to Traefik, so behind Cloudflare use
+``Header(`Cf-Connecting-Ip`, `203.0.113.7`)`` or block in Cloudflare.
+
 ### Titiler cache
 
 `met-tilling-api` is no longer routed by Traefik. The `titiler-cache` service (nginx)

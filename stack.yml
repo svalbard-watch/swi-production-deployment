@@ -19,6 +19,8 @@
 # Staging vs production is decided purely by environment variables (same file on both):
 #   - SWI_AUTH_MIDDLEWARE=swi-gate (+ SWI_BASICAUTH_USERS) puts HTTP basic auth in front of
 #     every public router. Unset (production) it falls back to the no-op swi-open.
+#   - SWI_EDGE=cloudflare accepts traffic from Cloudflare only (temporary use, attacks and
+#     traffic peaks). SWI_DENY_RULE blocks addresses or user agents.
 #   - SWI_{MAPPROXY,TITILER,METOBS,FRONTEND}_REPLICAS set the replica counts.
 #   - NUXT_* configure the frontend (direct mode in production, same-origin proxy mode on
 #     staging so a single basic-auth login covers the whole app). See .env.example.
@@ -128,7 +130,7 @@ services:
         - "traefik.http.middlewares.mapproxyheaders.headers.customresponseheaders.Access-Control-Allow-Origin="
 
         # Apply middlewares
-        - "traefik.http.routers.mapproxy-server.middlewares=${SWI_AUTH_MIDDLEWARE:-swi-open},mapproxycors,mapproxyheaders,swi-sechdrs"
+        - "traefik.http.routers.mapproxy-server.middlewares=swi-source-${SWI_EDGE:-direct},${SWI_AUTH_MIDDLEWARE:-swi-open},mapproxycors,mapproxyheaders,swi-sechdrs"
 
         # Sticky Session
         - "traefik.http.services.mapproxy-server.loadbalancer.sticky=true"
@@ -233,7 +235,7 @@ services:
         # Middleware
         - "traefik.http.middlewares.metobs-stripprefix.stripprefix.prefixes=${SWI_METOBS_API_ROUTE?Variable not set}"
 
-        - "traefik.http.routers.metobs.middlewares=${SWI_AUTH_MIDDLEWARE:-swi-open},metobs-stripprefix,swi-sechdrs,swi-ratelimit"
+        - "traefik.http.routers.metobs.middlewares=swi-source-${SWI_EDGE:-direct},${SWI_AUTH_MIDDLEWARE:-swi-open},metobs-stripprefix,swi-sechdrs,swi-ratelimit-${SWI_EDGE:-direct}"
     healthcheck:
       test: ["CMD-SHELL", "curl -sSf 'http://127.0.0.1:${SWI_METOBS_INTERNAL_PORT:-8085}/health' >/dev/null || exit 1"]
       interval: 60s
@@ -337,7 +339,7 @@ services:
         # Middleware
         - "traefik.http.middlewares.titiller-stripprefix.stripprefix.prefixes=${SWI_TITILER_API_ROUTE?Variable not set}"
 
-        - "traefik.http.routers.titiller.middlewares=${SWI_AUTH_MIDDLEWARE:-swi-open},titiller-stripprefix,titillercors,swi-sechdrs"
+        - "traefik.http.routers.titiller.middlewares=swi-source-${SWI_EDGE:-direct},${SWI_AUTH_MIDDLEWARE:-swi-open},titiller-stripprefix,titillercors,swi-sechdrs"
     command:
       - sh
       - -c
@@ -506,7 +508,7 @@ services:
         - "traefik.http.middlewares.oeapistrip.headers.customresponseheaders.Access-Control-Allow-Headers="
 
         # Apply middlewares
-        - "traefik.http.routers.oeapi.middlewares=${SWI_AUTH_MIDDLEWARE:-swi-open},rewrite-oeapi,oeapicors,oeapistrip,swi-sechdrs,swi-ratelimit"
+        - "traefik.http.routers.oeapi.middlewares=swi-source-${SWI_EDGE:-direct},${SWI_AUTH_MIDDLEWARE:-swi-open},rewrite-oeapi,oeapicors,oeapistrip,swi-sechdrs,swi-ratelimit-${SWI_EDGE:-direct}"
     healthcheck:
       test: ["CMD-SHELL", "curl -sSf 'http://127.0.0.1:5000/v1/svalbard?locations=78.22,15.62' >/dev/null || exit 1"]
       interval: 60s
@@ -572,13 +574,36 @@ services:
         - "traefik.http.middlewares.swi-sechdrs.headers.referrerpolicy=strict-origin-when-cross-origin"
         - "traefik.http.middlewares.swi-sechdrs.headers.customframeoptionsvalue=SAMEORIGIN"
 
-        # Per-source-IP rate limit for the expensive APIs (metobs, elevation), not the tile
+        # Where requests may come from, shared by all public routers (docs: README "Cloudflare and
+        # blocking"). SWI_EDGE=direct (default): anyone, rate limits count the connection address.
+        # SWI_EDGE=cloudflare: only Cloudflare's published ranges (https://www.cloudflare.com/ips),
+        # so turn the DNS records' proxy mode on first. Rate limits then count the visitor address
+        # that Cloudflare puts in Cf-Connecting-Ip, which can be trusted only because everything
+        # else is refused. Any other value names no middleware, so the routers are disabled.
+        - "traefik.http.middlewares.swi-source-direct.headers.customrequestheaders.X-Swi-Source=direct"
+        - "traefik.http.middlewares.swi-source-cloudflare.ipallowlist.sourcerange=173.245.48.0/20,103.21.244.0/22,103.22.200.0/22,103.31.4.0/22,141.101.64.0/18,108.162.192.0/18,190.93.240.0/20,188.114.96.0/20,197.234.240.0/22,198.41.128.0/17,162.158.0.0/15,104.16.0.0/13,104.24.0.0/14,172.64.0.0/13,131.0.72.0/22,2400:cb00::/32,2606:4700::/32,2803:f800::/32,2405:b500::/32,2405:8100::/32,2a06:98c0::/29,2c0f:f248::/32"
+
+        # Per-visitor rate limit for the expensive APIs (metobs, elevation), not the tile
         # routers, where a map pan's burst of tile requests would trip it.
         # SWI_RATELIMIT_AVG=0 disables it (Traefik treats average=0 as unlimited), e.g. local dev.
-        - "traefik.http.middlewares.swi-ratelimit.ratelimit.average=${SWI_RATELIMIT_AVG:-30}"
-        - "traefik.http.middlewares.swi-ratelimit.ratelimit.burst=${SWI_RATELIMIT_BURST:-60}"
+        - "traefik.http.middlewares.swi-ratelimit-direct.ratelimit.average=${SWI_RATELIMIT_AVG:-30}"
+        - "traefik.http.middlewares.swi-ratelimit-direct.ratelimit.burst=${SWI_RATELIMIT_BURST:-60}"
+        - "traefik.http.middlewares.swi-ratelimit-cloudflare.ratelimit.average=${SWI_RATELIMIT_AVG:-30}"
+        - "traefik.http.middlewares.swi-ratelimit-cloudflare.ratelimit.burst=${SWI_RATELIMIT_BURST:-60}"
+        - "traefik.http.middlewares.swi-ratelimit-cloudflare.ratelimit.sourcecriterion.requestheadername=Cf-Connecting-Ip"
 
-        - "traefik.http.routers.frontend.middlewares=${SWI_AUTH_MIDDLEWARE:-swi-open},swi-sechdrs"
+        # Deny-list, for every host behind this Traefik (the rule has no Host). SWI_DENY_RULE is a
+        # Traefik rule; what it matches gets a 403, because no address is in the allowed range.
+        # The default matches a documentation address (RFC 5737), so nothing.
+        - "traefik.http.routers.swi-deny.rule=${SWI_DENY_RULE:-ClientIP(`192.0.2.1`)}"
+        - "traefik.http.routers.swi-deny.priority=100000"
+        - "traefik.http.routers.swi-deny.entrypoints=websecure"
+        - "traefik.http.routers.swi-deny.tls=true"
+        - "traefik.http.routers.swi-deny.service=frontend"
+        - "traefik.http.routers.swi-deny.middlewares=swi-deny-all"
+        - "traefik.http.middlewares.swi-deny-all.ipallowlist.sourcerange=255.255.255.255/32"
+
+        - "traefik.http.routers.frontend.middlewares=swi-source-${SWI_EDGE:-direct},${SWI_AUTH_MIDDLEWARE:-swi-open},swi-sechdrs"
 
         # Umami events: the tracker posts them without credentials (fetch-credentials=omit), so
         # they must bypass the auth gate. The app only forwards events for its own website id.
@@ -588,6 +613,7 @@ services:
         - "traefik.http.routers.frontend-umami.tls=true"
         - "traefik.http.routers.frontend-umami.tls.certresolver=${TRAEFIK_CERT_RESOLVER-letsencrypt}"
         - "traefik.http.routers.frontend-umami.service=frontend"
+        - "traefik.http.routers.frontend-umami.middlewares=swi-source-${SWI_EDGE:-direct}"
 
     healthcheck:
       test: ["CMD-SHELL", "wget -q -O /dev/null http://127.0.0.1:3000/ || exit 1"]
