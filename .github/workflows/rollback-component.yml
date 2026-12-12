@@ -113,7 +113,7 @@ jobs:
             git show "origin/release/$name:stack.yml" > "$RUNNER_TEMP/releases/$name.yml" 2>/dev/null \
               || rm -f "$RUNNER_TEMP/releases/$name.yml"
           done
-          echo "Release stacks found: $(ls "$RUNNER_TEMP/releases" | wc -l)"
+          echo "Release stacks found: $(find "$RUNNER_TEMP/releases" -name "*.yml" | wc -l)"
 
       - name: Prepare the rollback
         id: prepare
