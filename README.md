@@ -56,11 +56,14 @@ docker stack ps swi
 ```
 
 **Try it**:
-- MapProxy: `https://mapserver.localhost/`
-- Met observations API: `https://api.localhost/public/health` (the bare `/public/` root
-  404s - neither this API nor Titiller define a root handler, only specific routes)
-- Titiller (tiles): `https://api.localhost/tiles/health`
-- Elevation API: `https://api.localhost/oeapi/v1/svalbard?locations=78.22,15.62`
+Everything is on one host, split by path:
+
+- App: `https://portal.localhost/`
+- MapProxy: `https://portal.localhost/mapserver/`
+- Met observations API: `https://portal.localhost/api/health` and `/api/docs`; the data is
+  under `/api/v3/`
+- Titiller (tiles): `https://portal.localhost/tiles/health`
+- Elevation API: `https://portal.localhost/oeapi/v1/svalbard?locations=78.22,15.62`
   (Open Topo Data; the Open-Elevation `.../oeapi/v1/lookup` path still works during the
   migration). The first start downloads and prepares the terrain model (before the server starts), about
   a minute for the 50 m model and a few minutes for the 20 m one
@@ -152,12 +155,39 @@ the difference.
 |---|---|---|
 | Replicas | defaults (3 / 3 / 3) | `SWI_MAPPROXY_REPLICAS=1`, `SWI_TITILER_REPLICAS=1` (metobs stays 3) |
 | Password | none (`SWI_AUTH_MIDDLEWARE` unset, no-op `swi-open`) | `SWI_AUTH_MIDDLEWARE=swi-gate` + `SWI_BASICAUTH_USERS` (HTTP basic auth on every public router) |
-| Frontend mode | **direct**: `NUXT_PUBLIC_ENDPOINTS_*` are absolute `https://api.…` / `https://mapserver.…` URLs, `NUXT_BACKEND_*` unset, `CORS_ALLOWED_ORIGINS` includes `https://<SWI_FRONTEND_HOST>` | **same-origin proxy**: `NUXT_PUBLIC_ENDPOINTS_*` relative, `NUXT_BACKEND_*` = internal service URLs (see `.env.example`) |
 
-Staging must use proxy mode: browsers don't send basic-auth credentials on cross-origin
-requests and CORS preflights never carry them, so a password on the API hosts would break
-the app in direct mode. In proxy mode the browser only talks to the frontend host, so one
-login covers everything (the API/mapserver hosts stay password-protected too).
+Both serve everything on `SWI_FRONTEND_HOST`, split by path (see the top of `stack.yml`), so
+one DNS record per environment is enough and one basic-auth login covers the whole app.
+
+### Tile caching
+
+Traefik sends `Cache-Control: public, max-age=60` on MapProxy's answers. Sea ice
+(`met_icechart`) and avalanche (`avalanche-forecast-0`, `-1`) tiles and legends are the
+exception: they go through the `mapproxy-revalidate` router, which leaves MapProxy's own
+headers in place. That needs a `swi-mapproxy` image that sends `Cache-Control: no-cache`
+and an `ETag` for them; an older one lets browsers keep them for 72 hours.
+
+### Rate limits
+
+Every public route is limited per visitor (an IPv4 address or an IPv6 /64), with 429 above the
+limit. The defaults are sized for about 60 students working behind one address:
+
+| Class | Routes | Requests/s | Burst | Concurrent | Variables (`..._AVG`, `..._BURST`) |
+|---|---|---|---|---|---|
+| tiles | `/mapserver/`, `/tiles/` | 300 | 6000 | 1000 (titiler) | `SWI_RATELIMIT_TILES`, `SWI_INFLIGHT_TILES` |
+| api | `/api/v3/`, `/oeapi/` | 60 | 600 | 200 | `SWI_RATELIMIT`, `SWI_INFLIGHT_API` |
+| app | the frontend | 200 | 6000 | - | `SWI_RATELIMIT_APP` |
+| umami | `/_umami/api/send` | 10 | 120 | - | `SWI_RATELIMIT_UMAMI` |
+
+**Institution networks.** Set `SWI_INSTITUTION_RULE` in Dokploy to a Traefik rule matching
+their ranges, to give them five times these limits:
+
+```sh
+SWI_INSTITUTION_RULE='ClientIP(`198.51.100.0/24`) || ClientIP(`203.0.113.0/24`)'
+```
+
+The ranges are not committed. Behind Cloudflare the rule can't match (Traefik sees Cloudflare's
+address), so the normal limits apply. After a release, watch the access log for 429s and tune.
 
 ### Cloudflare and blocking
 

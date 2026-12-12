@@ -86,21 +86,8 @@ jobs:
           SWI_REDIS_PWD=smoke-test-password
           SWI_FRONTEND_HOST=portal.localhost
           TRAEFIK_CERT_RESOLVER=
-          SWI_MAPPROXY_HOST=mapserver.localhost
-          SWI_APIS_HOST=api.localhost
-          NUXT_PUBLIC_ENDPOINTS_API_METOBS=/api/v3
-          NUXT_PUBLIC_ENDPOINTS_API_TILES=/tiles
-          NUXT_PUBLIC_ENDPOINTS_API_ELEVATION=/oeapi/v1
-          NUXT_PUBLIC_ENDPOINTS_MAPSERVERS_MAPPROXY=/mapserver
           NUXT_PUBLIC_ENDPOINTS_API_UNIS=/unis
-          NUXT_BACKEND_METOBS=http://met-public-api:8085/v3
-          NUXT_BACKEND_TILES=http://titiler-cache
-          NUXT_BACKEND_ELEVATION=http://elevation_api:5000/api
-          NUXT_BACKEND_MAPPROXY=http://mapproxy-server:8080
-          SWI_METOBS_API_ROUTE=/public/
           SWI_METOBS_INTERNAL_PORT=8085
-          SWI_TITILER_API_ROUTE=/tiles/
-          SWI_ELEVATION_API_ROUTE=/oeapi/
           SWI_ELEVATION_DTM_URL=https://public.data.npolar.no/kartdata/S0_Terrengmodell/Mosaikk/NP_S0_DTM50.zip
           SWI_SEAICE_MONITORING_ENDPOINT=http://127.0.0.1
           SWI_AVALANCHE_MONITORING_ENDPOINT=http://127.0.0.1
@@ -130,7 +117,7 @@ jobs:
 
       - name: Resolve *.localhost hostnames explicitly
         run: |
-          echo "127.0.0.1 mapserver.localhost api.localhost portal.localhost dashboard.docker.localhost" | sudo tee -a /etc/hosts
+          echo "127.0.0.1 portal.localhost dashboard.docker.localhost" | sudo tee -a /etc/hosts
 
       - name: Create external network (Dokploy provides this in production)
         # An attachable overlay network: the Swarm services use it, and so does the Traefik
@@ -213,7 +200,7 @@ jobs:
           for path in oeapi/v1/svalbard oeapi/v1/lookup; do
             # Retried: Traefik's swarm provider polls, so the route of the service that turned
             # healthy last can still be a 404 for a few seconds.
-            elevation=$(curl -k -sSf --retry 12 --retry-delay 5 --retry-all-errors "https://api.localhost/$path?locations=78.2232,15.6261" | jq '.results[0].elevation')
+            elevation=$(curl -k -sSf --retry 12 --retry-delay 5 --retry-all-errors "https://portal.localhost/$path?locations=78.2232,15.6261" | jq '.results[0].elevation')
             echo "$path -> $elevation"
             jq -en --argjson e "$elevation" '$e > 0 and $e < 200' >/dev/null
           done
@@ -242,7 +229,7 @@ jobs:
             fi
             echo "OK: $name correctly blocks $origin"
           }
-          for svc in "mapproxy https://mapserver.localhost/" "titiller https://api.localhost/tiles/" "elevationapi https://api.localhost/oeapi/" "metobs-backend https://api.localhost/public/"; do
+          for svc in "mapproxy https://portal.localhost/mapserver/" "titiller https://portal.localhost/tiles/" "elevationapi https://portal.localhost/oeapi/" "metobs-backend https://portal.localhost/api/health"; do
             # splitting "name url" into $1 and $2 is intended
             # shellcheck disable=SC2086
             set -- $svc
@@ -259,18 +246,100 @@ jobs:
           code=$(curl -k -s -o /dev/null -w '%{http_code}' https://portal.localhost/)
           [ "$code" = "200" ] || { echo "FAIL: frontend returned $code"; exit 1; }
           echo "OK: frontend answers 200"
-          url=https://api.localhost/tiles/openapi.json
+          url=https://portal.localhost/tiles/openapi.json
           curl -k -s -o /dev/null "$url"
           status=$(curl -k -s -D - -o /dev/null "$url" | tr -d '\r' | grep -i '^x-cache-status:' | awk '{print $2}')
           [ "$status" = "HIT" ] || { echo "FAIL: second titiler request was '$status', expected HIT"; exit 1; }
           echo "OK: titiler response served from cache (HIT)"
-          # The frontend's same-origin proxy only forwards a fixed header whitelist (no
-          # X-Cache-Status), so prove the request went through the cache by its
-          # Cache-Control: nginx hides titiler's own and sets "public, max-age=600".
-          headers=$(curl -k -s -D - -o /dev/null https://portal.localhost/tiles/openapi.json | tr -d '\r')
-          echo "$headers" | head -1 | grep -q ' 200' || { echo "FAIL: frontend /tiles proxy did not return 200"; echo "$headers"; exit 1; }
-          echo "$headers" | grep -iq '^cache-control:.*max-age=600' || { echo "FAIL: frontend /tiles response did not come through the titiler cache"; echo "$headers"; exit 1; }
-          echo "OK: frontend /tiles proxy goes through the titiler cache"
+
+      - name: Single host routing check
+        # Each path must reach its service, and the frontend keeps every other /api/ path.
+        run: |
+          set -euo pipefail
+          code() { curl -k -s -o /dev/null -w '%{http_code}' "$1"; }
+          body() { curl -k -sS "$1"; }
+          body https://portal.localhost/api/health | jq -e '.status' >/dev/null
+          body https://portal.localhost/api/openapi.json | jq -e '.info.title == "SWI MetObs API"' >/dev/null
+          [ "$(code https://portal.localhost/api/docs)" = "200" ] || { echo "FAIL: /api/docs"; exit 1; }
+          body https://portal.localhost/mapserver/wmts/1.0.0/WMTSCapabilities.xml | grep '<Capabilities' >/dev/null \
+            || { echo "FAIL: /mapserver does not reach MapProxy"; exit 1; }
+          # FastAPI's 404 body is {"detail": ...}: an unknown /api path must not get it.
+          if body https://portal.localhost/api/not-a-route | grep '"detail":"Not Found"' >/dev/null; then
+            echo "FAIL: /api paths beyond the listed ones reach metobs"; exit 1
+          fi
+          echo "OK: every path reaches its service"
+
+      - name: Cache headers check
+        # Traefik sets the cache lifetime on MapProxy's answers, but not on sea ice and avalanche.
+        run: |
+          set -euo pipefail
+          cache() { curl -k -s -D - -o /dev/null "https://portal.localhost/mapserver/$1" | tr -d '\r' | grep -i '^cache-control:' || true; }
+          cache wmts/1.0.0/WMTSCapabilities.xml | grep 'max-age=60' >/dev/null \
+            || { echo "FAIL: other MapProxy answers lost max-age=60"; exit 1; }
+          for path in metadata/met_icechart/legend.html metadata/avalanche-forecast-0/legend.html \
+                      wmts/met_icechart/webmercator/3/4/1.png; do
+            header=$(cache "$path")
+            if echo "$header" | grep 'max-age=60' >/dev/null; then
+              echo "FAIL: Traefik overwrites the cache header of $path: $header"; exit 1
+            fi
+            echo "OK: $path keeps MapProxy's header: ${header:-none}"
+          done
+
+      - name: Traefik accepts every router and middleware
+        # A label Traefik can't parse or an unknown option only shows up here (or as a 404 later).
+        run: |
+          set -euo pipefail
+          api() {
+            curl -k -sSf -u admin:test123 --resolve dashboard.localhost:443:127.0.0.1 \
+              "https://dashboard.localhost/api/http/$1?per_page=1000"
+          }
+          for kind in routers middlewares; do
+            broken=$(api "$kind" | jq -r '.[] | select(.status != "enabled") | "\(.name): \(.error)"')
+            [ -z "$broken" ] || { echo "FAIL: $kind with errors:"; echo "$broken"; exit 1; }
+          done
+          echo "OK: all routers and middlewares are enabled"
+
+      - name: Rate limit check
+        # Re-deploys with a tiny API limit and expects 429, then with an institution rule that
+        # matches everyone and expects the higher limits. The variables are passed to these
+        # deploys only, so the steps after this one run with the defaults again.
+        run: |
+          set -euo pipefail
+          set -a; . ./.env; set +a
+          url="https://portal.localhost/oeapi/v1/svalbard?locations=78.2232,15.6261"
+          origin=https://svalbardwatch.example.com
+          deploy() {
+            env "$@" docker stack deploy --detach=true --with-registry-auth \
+              -c stack.yml -c .github/ci-override.yml swi >/dev/null
+          }
+          # Ten requests in a row; prints how many were refused with 429.
+          refused() {
+            for _ in $(seq 1 10); do curl -k -s -o /dev/null -w '%{http_code}\n' "$url"; done | grep -c '^429$' || true
+          }
+          wait_for() { # $1 $2 = test on the number of refused requests, e.g. -gt 0
+            for _ in $(seq 1 30); do
+              count=$(refused)
+              test "$count" "$1" "$2" && return 0
+              sleep 3
+            done
+            echo "FAIL: $count of 10 requests refused, expected $1 $2"; return 1
+          }
+
+          deploy SWI_RATELIMIT_AVG=1 SWI_RATELIMIT_BURST=2
+          wait_for -gt 0
+          headers=$(for _ in $(seq 1 5); do curl -k -s -D - -o /dev/null -H "Origin: $origin" "$url"; done | tr -d '\r')
+          echo "$headers" | grep -A20 '^HTTP/[0-9.]* 429' | grep -i '^access-control-allow-origin:' >/dev/null \
+            || { echo "FAIL: a 429 has no CORS header, so a browser would report a CORS error"; exit 1; }
+          echo "OK: the API limit answers 429, with CORS headers"
+
+          # The backticks are Traefik's rule syntax, not a command substitution.
+          # shellcheck disable=SC2016
+          deploy SWI_RATELIMIT_AVG=1 SWI_RATELIMIT_BURST=2 \
+            'SWI_INSTITUTION_RULE=ClientIP(`0.0.0.0/0`) || ClientIP(`::/0`)'
+          wait_for -eq 0
+          echo "OK: the institution route has its own, higher limit"
+
+          deploy
 
       - name: Staging auth check
         # Re-deploys the stack with the staging gate switched on and asserts every public host
@@ -289,7 +358,7 @@ jobs:
           # new label set once the replacement task is healthy (and polls the Swarm API), so
           # the gate does not appear on every host at the same moment. Wait per URL, not just
           # for the portal, before asserting.
-          for url in https://portal.localhost/ https://mapserver.localhost/ https://api.localhost/tiles/openapi.json https://api.localhost/public/ https://api.localhost/oeapi/; do
+          for url in https://portal.localhost/ https://portal.localhost/mapserver/ https://portal.localhost/tiles/openapi.json https://portal.localhost/api/health https://portal.localhost/oeapi/ https://portal.localhost/mapserver/metadata/met_icechart/legend.html; do
             for _ in $(seq 1 60); do
               anon=$(curl -k -s -o /dev/null -w '%{http_code}' "$url")
               [ "$anon" = "401" ] && break

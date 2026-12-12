@@ -1,0 +1,180 @@
+"""The Traefik labels of stack.yml: every public router stays limited, on the one host."""
+
+import re
+import unittest
+from pathlib import Path
+
+import yaml
+
+ROOT = Path(__file__).resolve().parent.parent
+HOST = "swi.example.org"
+
+# router: (limit class, has an in-flight cap, asks for the staging password)
+ROUTERS = {
+    "mapproxy-server": ("tiles", False, True),
+    "mapproxy-revalidate": ("tiles", False, True),
+    "titiller": ("tiles", True, True),
+    "metobs": ("api", True, True),
+    "oeapi": ("api", True, True),
+    "frontend": ("app", False, True),
+    "frontend-umami": ("umami", False, False),
+}
+
+
+def expand(value, env):
+    """Docker's interpolation of a label: `$$`, `${V}`, `${V:-d}`, `${V-d}` and `${V?msg}`."""
+
+    def replace(match):
+        if match.group(0) == "$$":
+            return "$"
+        name, operator, argument = match.group("name", "operator", "argument")
+        if name in env and not (operator == ":-" and env[name] == ""):
+            return env[name]
+        return argument if operator in (":-", "-") else ""
+
+    pattern = r"\$\$|\$\{(?P<name>\w+)(?:(?P<operator>:-|-|:\?|\?)(?P<argument>(?:\$\$|[^}])*))?\}"
+    return re.sub(pattern, replace, value)
+
+
+def traefik(env=None):
+    """Routers and middlewares of the stack, with the variables of `env` filled in."""
+    env = {"SWI_FRONTEND_HOST": HOST, **(env or {})}
+    stack = yaml.safe_load((ROOT / "stack.yml").read_text(encoding="utf-8"))
+    routers, middlewares = {}, {}
+    for service in stack["services"].values():
+        for label in (service.get("deploy") or {}).get("labels", []):
+            key, value = expand(label, env).split("=", 1)
+            parts = key.split(".", 4)
+            if parts[:2] != ["traefik", "http"]:
+                continue
+            target = {"routers": routers, "middlewares": middlewares}.get(parts[2])
+            if target is not None:
+                target.setdefault(parts[3], {})[parts[4]] = value
+    for router in routers.values():
+        router["middlewares"] = router["middlewares"].split(",")
+    return routers, middlewares
+
+
+def public_routers(env=None):
+    routers, middlewares = traefik(env)
+    routers.pop("swi-deny")
+    return routers, middlewares
+
+
+class RoutesTest(unittest.TestCase):
+    def test_every_public_router_is_known_and_has_an_institution_twin(self):
+        routers, _ = public_routers()
+        self.assertEqual(set(routers), set(ROUTERS) | {f"{name}-inst" for name in ROUTERS})
+
+    def test_every_router_is_on_the_one_host_with_tls(self):
+        routers, _ = public_routers()
+        for name, router in routers.items():
+            with self.subTest(name):
+                self.assertIn(f"Host(`{HOST}`)", router["rule"])
+                self.assertEqual(router["rule"].count("Host("), 1)
+                self.assertEqual(router["entrypoints"], "websecure")
+                self.assertEqual(router["tls"], "true")
+
+    def test_every_middleware_used_is_defined(self):
+        for edge in ("direct", "cloudflare"):
+            for auth in ("swi-open", "swi-gate"):
+                routers, middlewares = traefik({"SWI_EDGE": edge, "SWI_AUTH_MIDDLEWARE": auth})
+                for name, router in routers.items():
+                    with self.subTest(name, edge=edge, auth=auth):
+                        self.assertEqual(set(router["middlewares"]) - set(middlewares), set())
+
+    def test_every_router_has_its_limits_and_security_headers(self):
+        for edge in ("direct", "cloudflare"):
+            routers, _ = public_routers({"SWI_EDGE": edge})
+            for name, (cls, inflight, _) in ROUTERS.items():
+                for router, suffix, prefix in (
+                    (name, f"{cls}-{edge}", ""),
+                    (f"{name}-inst", cls, "inst-"),
+                ):
+                    with self.subTest(router, edge=edge):
+                        chain = routers[router]["middlewares"]
+                        self.assertEqual(chain[0], f"swi-source-{edge}")
+                        self.assertIn("swi-sechdrs", chain)
+                        limits = [m for m in chain if re.match("swi-(ratelimit|inflight)-", m)]
+                        expected = [f"swi-ratelimit-{prefix}{suffix}"]
+                        if inflight:
+                            expected.append(f"swi-inflight-{prefix}{suffix}")
+                        self.assertEqual(limits, expected)
+
+    def test_the_staging_password_covers_every_router_but_umami_after_the_limits(self):
+        routers, _ = public_routers({"SWI_AUTH_MIDDLEWARE": "swi-gate"})
+        for name, (_, _, gated) in ROUTERS.items():
+            for router in (name, f"{name}-inst"):
+                with self.subTest(router):
+                    chain = routers[router]["middlewares"]
+                    self.assertEqual("swi-gate" in chain, gated)
+                    if gated:
+                        limit = next(i for i, m in enumerate(chain) if m.startswith("swi-ratelimit-"))
+                        self.assertLess(limit, chain.index("swi-gate"))
+
+    def test_limits_count_the_visitor(self):
+        _, middlewares = traefik()
+        for name, options in middlewares.items():
+            if not re.match("swi-(ratelimit|inflight)-", name):
+                continue
+            with self.subTest(name):
+                kind = "ratelimit" if name.startswith("swi-ratelimit-") else "inflightreq"
+                key = f"{kind}.sourcecriterion"
+                if name.endswith("-cloudflare"):
+                    self.assertEqual(options[f"{key}.requestheadername"], "Cf-Connecting-Ip")
+                else:
+                    self.assertEqual(options[f"{key}.ipstrategy.ipv6subnet"], "64")
+
+    def test_an_institution_router_only_outranks_its_own_twin(self):
+        """Its catch-all twin must not take the service paths, nor a path router the narrower ones."""
+        routers, _ = public_routers()
+        priority = {name: int(router["priority"]) for name, router in routers.items()}
+        for name in ROUTERS:
+            with self.subTest(name):
+                self.assertEqual(priority[f"{name}-inst"], priority[name] + 1)
+                self.assertEqual(priority[name] % 10, 0)
+        self.assertLess(priority["frontend-inst"], priority["titiller"])
+        self.assertLess(priority["metobs-inst"], priority["frontend-umami"])
+        deny, _ = traefik()
+        self.assertGreater(int(deny["swi-deny"]["priority"]), max(priority.values()))
+
+    def test_sea_ice_and_avalanche_keep_their_own_cache_headers(self):
+        routers, middlewares = public_routers()
+        for twin in ("", "-inst"):
+            default = routers[f"mapproxy-server{twin}"]["middlewares"]
+            revalidate = routers[f"mapproxy-revalidate{twin}"]["middlewares"]
+            with self.subTest(twin):
+                self.assertEqual(revalidate, [m for m in default if m != "mapproxycache"])
+                self.assertIn("mapproxycache", default)
+        setting = [name for name, options in middlewares.items()
+                   if "headers.customresponseheaders.Cache-Control" in options]
+        self.assertEqual(setting, ["mapproxycache"])
+
+    def test_only_the_sea_ice_and_avalanche_paths_revalidate(self):
+        routers, _ = public_routers()
+        pattern = re.search(r"PathRegexp\(`([^`]+)`\)", routers["mapproxy-revalidate"]["rule"]).group(1)
+        for path, expected in (
+            ("/mapserver/wmts/met_icechart/webmercator/5/1/2.png", True),
+            ("/mapserver/wmts/avalanche-forecast-0/webmercator/5/1/2.png", True),
+            ("/mapserver/metadata/avalanche-forecast-1/legend.json", True),
+            ("/mapserver/metadata/met_icechart/legend.html", True),
+            ("/mapserver/wmts/1.0.0/WMTSCapabilities.xml", False),
+            ("/mapserver/wmts/another_layer/webmercator/5/1/2.png", False),
+            ("/mapserver/wmts/avalanche-forecast-2/webmercator/5/1/2.png", False),
+        ):
+            with self.subTest(path):
+                self.assertEqual(bool(re.search(pattern, path)), expected)
+
+    def test_institution_routes_match_nobody_until_a_rule_is_set(self):
+        routers, _ = public_routers()
+        self.assertTrue(routers["frontend-inst"]["rule"].endswith("&& (ClientIP(`192.0.2.1`))"))
+        rule = "ClientIP(`198.51.100.0/24`) || ClientIP(`203.0.113.0/24`)"
+        routers, _ = public_routers({"SWI_INSTITUTION_RULE": rule})
+        for name in ROUTERS:
+            with self.subTest(name):
+                self.assertTrue(routers[f"{name}-inst"]["rule"].endswith(f"&& ({rule})"))
+                self.assertNotIn("ClientIP", routers[name]["rule"])
+
+
+if __name__ == "__main__":
+    unittest.main()
