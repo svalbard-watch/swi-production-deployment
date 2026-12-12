@@ -92,3 +92,93 @@ def test_summary_cli_production(files, capsys):
 def test_summary_cli_usage(capsys, args):
     assert promotion_summary.main(["p", *args]) == 2
     assert "Usage: promotion_summary.py" in capsys.readouterr().err
+
+
+# --- promotion_summary: rolled back in production -------------------------------------
+
+MAPPROXY = "ghcr.io/svalbard-watch/swi-mapproxy"
+PATTERNS = {MAPPROXY: {"tag_pattern": r"^trixie-p\d+\.\d+-mp\d+\.\d+\.\d+-(?P<version>\d+\.\d+\.\d+)$"}}
+
+
+def stack(**images):
+    return "services:\n" + "".join(f"  {s}:\n    image: {i}\n" for s, i in images.items())
+
+
+def entry(service="titiler-cache", repository="nginx", frm="1.31-alpine-slim", to="1.29-alpine-slim", **more):
+    return dict(
+        service=service, image=repository.rsplit("/", 1)[-1], repository=repository, release="3.0.1",
+        date="2026-12-12", reason="502s | @someone", actor="x", to=to, **{"from": frm}, **more,
+    )
+
+
+PROD = stack(**{"titiler-cache": "nginx:1.29-alpine-slim", "mapproxy-server": f"{MAPPROXY}:trixie-p3.13-mp8.1.1-0.0.24"})
+
+
+def test_rollback_warning_while_prod_is_still_back():
+    head = stack(**{"titiler-cache": "nginx:1.31-alpine-slim", "edge": "nginx:1.29-alpine-slim"})
+    rows = promotion_summary.rollback_warnings([entry()], PROD, head, PATTERNS)
+    assert [(r["service"], r["head"], r["shared"]) for r in rows] == [("titiler-cache", "1.31-alpine-slim", ["edge"])]
+    newer = stack(**{"titiler-cache": "nginx:1.33-alpine-slim"})
+    assert promotion_summary.rollback_warnings([entry()], PROD, newer, PATTERNS)[0]["head"] == "1.33-alpine-slim"
+
+
+@pytest.mark.parametrize(
+    "prod, head",
+    [
+        (PROD, stack(**{"titiler-cache": "nginx:1.30-alpine-slim"})),  # still below the bad version
+        (PROD, stack(**{"titiler-cache": "nginx:1.29-alpine-slim"})),  # unchanged
+        (stack(**{"titiler-cache": "nginx:1.31-alpine-slim"}), stack(**{"titiler-cache": "nginx:1.31-alpine-slim"})),  # prod past it
+        (PROD, stack(**{"titiler-cache": "caddy:2.0"})),  # another image now
+        (PROD, stack(other="nginx:1.31-alpine-slim")),  # service gone
+        (stack(other="nginx:1.29-alpine-slim"), stack(**{"titiler-cache": "nginx:1.31-alpine-slim"})),  # not in prod
+        (PROD, stack(**{"titiler-cache": "nginx@sha256:abc"})),  # digest
+    ],
+)
+def test_no_rollback_warning(prod, head):
+    assert promotion_summary.rollback_warnings([entry()], prod, head, PATTERNS) == []
+
+
+def test_rollback_warning_uses_the_tag_pattern_and_the_latest_entry():
+    old = entry("mapproxy-server", MAPPROXY, "trixie-p3.13-mp8.1.1-0.0.20", "trixie-p3.13-mp8.1.1-0.0.19")
+    new = entry("mapproxy-server", MAPPROXY, "trixie-p3.13-mp8.1.1-0.0.25", "trixie-p3.13-mp8.1.1-0.0.24")
+    head = stack(**{"mapproxy-server": f"{MAPPROXY}:trixie-p3.14-mp8.2.0-0.0.26"})
+    rows = promotion_summary.rollback_warnings([old, new], PROD, head, PATTERNS)
+    assert [r["from"] for r in rows] == ["trixie-p3.13-mp8.1.1-0.0.25"]
+    assert promotion_summary.rollback_warnings([new], PROD, head, {}) == []  # shapes differ without the pattern
+
+
+def test_summary_shows_the_warning_first():
+    head = stack(**{"titiler-cache": "nginx:1.31-alpine-slim", "edge": "nginx:1.31-alpine-slim"})
+    rows = promotion_summary.rollback_warnings([entry()], PROD, head, {})
+    out = promotion_summary.build_summary(version("3.0.1", a="1"), version("3.0.2", a="2"), warnings=rows)
+    assert out.index("### ⚠ Rolled back in production") < out.index("### On the sledge")
+    assert (
+        "| `titiler-cache` | `nginx` | `1.31-alpine-slim` | `1.31-alpine-slim` -> `1.29-alpine-slim` in 3.0.1 (2026-12-12) "
+        "| 502s \\| `@someone` |"
+    ) in out
+    assert "- To keep `titiler-cache` back: `/hold nginx 1.29-alpine-slim <reason>`. `/hold` pins the image for every service, also `edge`." in out
+    single = promotion_summary.warning_lines([dict(rows[0], shared=[])])
+    assert "- To keep `titiler-cache` back: `/hold nginx 1.29-alpine-slim <reason>`." in single
+
+
+def test_summary_cli_with_rollbacks(files, tmp_path, capsys, monkeypatch):
+    monkeypatch.chdir(tmp_path)  # no .github/version-updater.yml: default tag rules
+    (tmp_path / "rollbacks.json").write_text(json.dumps([entry()]))
+    (tmp_path / "prod.yml").write_text(PROD)
+    (tmp_path / "head.yml").write_text(stack(**{"titiler-cache": "nginx:1.31-alpine-slim"}))
+    flags = ["--rollbacks", str(tmp_path / "rollbacks.json"), "--prod-stack", str(tmp_path / "prod.yml"), "--head-stack", str(tmp_path / "head.yml")]
+    assert promotion_summary.main(["p", "--production", str(files["base"]), str(files["head"]), *flags]) == 0
+    out = capsys.readouterr().out
+    assert "### ⚠ Rolled back in production" in out
+    assert "`pre-prod` is frozen at this stage" in out
+    # without all three files: no warning, the same text as before
+    assert promotion_summary.main(["p", str(files["base"]), str(files["head"]), *flags[:2]]) == 0
+    partial = capsys.readouterr().out
+    assert promotion_summary.main(["p", str(files["base"]), str(files["head"])]) == 0
+    assert partial == capsys.readouterr().out
+    assert "Rolled back" not in partial
+
+
+def test_summary_cli_flag_without_a_value(files, capsys):
+    assert promotion_summary.main(["p", str(files["base"]), str(files["head"]), "--rollbacks"]) == 2
+    assert "Usage: promotion_summary.py" in capsys.readouterr().err
