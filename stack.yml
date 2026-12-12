@@ -9,6 +9,12 @@
 # by default (deploy.restart_policy defaults to condition: any), and start order is not
 # guaranteed, so every service has to retry its upstreams (redis, met-tilling-api) itself.
 #
+# Everything public is on one host, SWI_FRONTEND_HOST, split by path:
+#   /mapserver/  mapproxy-server        /tiles/   titiler-cache
+#   /api/v3/     met-public-api         /oeapi/   elevation_api
+#   (plus met-public-api's /api/docs, /api/openapi.json and /api/health)
+#   everything else, including the frontend's other /api/ routes: frontend
+#
 # CORS is enforced at the Traefik layer (accesscontrolalloworiginlist middleware) for
 # mapproxy-server, met-tilling-api and elevation_api, all of which have no CORS handling
 # of their own. met-public-api is the one exception: it already does CORS at the
@@ -22,8 +28,8 @@
 #   - SWI_EDGE=cloudflare accepts traffic from Cloudflare only (temporary use, attacks and
 #     traffic peaks). SWI_DENY_RULE blocks addresses or user agents.
 #   - SWI_{MAPPROXY,TITILER,METOBS,FRONTEND}_REPLICAS set the replica counts.
-#   - NUXT_* configure the frontend (direct mode in production, same-origin proxy mode on
-#     staging so a single basic-auth login covers the whole app). See .env.example.
+#   - The browser only ever talks to SWI_FRONTEND_HOST, so one basic-auth login covers the
+#     whole app and the frontend's endpoints are the same everywhere (set below).
 # Titiler is only reachable through titiler-cache (nginx, 10 min TTL), never directly.
 
 # Permissions (Docker Swarm honours cap_drop, read_only and user; it ignores security_opt and
@@ -100,7 +106,7 @@ services:
           memory: 4G
       labels:
         - "traefik.enable=true"
-        - "traefik.http.routers.mapproxy-server.rule=Host(`${SWI_MAPPROXY_HOST?Variable not set}`)"
+        - "traefik.http.routers.mapproxy-server.rule=Host(`${SWI_FRONTEND_HOST?Variable not set}`) && PathPrefix(`/mapserver/`)"
         - "traefik.http.routers.mapproxy-server.entrypoints=websecure"
         - "traefik.http.routers.mapproxy-server.tls=true"
         - "traefik.http.routers.mapproxy-server.tls.certresolver=${TRAEFIK_CERT_RESOLVER-letsencrypt}"
@@ -115,7 +121,7 @@ services:
 
         # Additional headers middleware
         - "traefik.http.middlewares.mapproxyheaders.headers.customrequestheaders.X-Forwarded-Proto=http"
-        - "traefik.http.middlewares.mapproxyheaders.headers.customrequestheaders.X-Forwarded-Host=${SWI_MAPPROXY_HOST?Variable not set}"
+        - "traefik.http.middlewares.mapproxyheaders.headers.customrequestheaders.X-Forwarded-Host=${SWI_FRONTEND_HOST?Variable not set}"
         - "traefik.http.middlewares.mapproxyheaders.headers.customresponseheaders.Cache-Control=public, max-age=60, s-maxage=60"
         # MapProxy itself unconditionally emits Access-Control-Allow-Origin: * on every
         # response (confirmed directly against the backend, bypassing Traefik) -
@@ -129,8 +135,11 @@ services:
         # removes the header entirely (Traefik's documented behavior for this option).
         - "traefik.http.middlewares.mapproxyheaders.headers.customresponseheaders.Access-Control-Allow-Origin="
 
+        - "traefik.http.middlewares.mapserver-stripprefix.stripprefix.prefixes=/mapserver"
+
         # Apply middlewares
-        - "traefik.http.routers.mapproxy-server.middlewares=swi-source-${SWI_EDGE:-direct},${SWI_AUTH_MIDDLEWARE:-swi-open},mapproxycors,mapproxyheaders,swi-sechdrs"
+        - "traefik.http.routers.mapproxy-server.priority=20"
+        - "traefik.http.routers.mapproxy-server.middlewares=swi-source-${SWI_EDGE:-direct},${SWI_AUTH_MIDDLEWARE:-swi-open},mapproxycors,mapproxyheaders,swi-sechdrs,mapserver-stripprefix"
 
         # Sticky Session
         - "traefik.http.services.mapproxy-server.loadbalancer.sticky=true"
@@ -222,7 +231,7 @@ services:
           memory: 4G
       labels:
         - "traefik.enable=true"
-        - "traefik.http.routers.metobs.rule=Host(`${SWI_APIS_HOST?Variable not set}`)  && PathPrefix(`${SWI_METOBS_API_ROUTE?Variable not set}`)"
+        - "traefik.http.routers.metobs.rule=Host(`${SWI_FRONTEND_HOST?Variable not set}`) && (PathPrefix(`/api/v3/`) || PathPrefix(`/api/docs`) || Path(`/api/openapi.json`) || Path(`/api/health`))"
         - "traefik.http.routers.metobs.entrypoints=websecure"
         - "traefik.http.routers.metobs.tls=true"
         - "traefik.http.routers.metobs.tls.certresolver=${TRAEFIK_CERT_RESOLVER-letsencrypt}"
@@ -233,8 +242,9 @@ services:
         - "traefik.http.services.metobs.loadbalancer.sticky=true"
 
         # Middleware
-        - "traefik.http.middlewares.metobs-stripprefix.stripprefix.prefixes=${SWI_METOBS_API_ROUTE?Variable not set}"
+        - "traefik.http.middlewares.metobs-stripprefix.stripprefix.prefixes=/api"
 
+        - "traefik.http.routers.metobs.priority=20"
         - "traefik.http.routers.metobs.middlewares=swi-source-${SWI_EDGE:-direct},${SWI_AUTH_MIDDLEWARE:-swi-open},metobs-stripprefix,swi-sechdrs,swi-ratelimit-${SWI_EDGE:-direct}"
     healthcheck:
       test: ["CMD-SHELL", "curl -sSf 'http://127.0.0.1:${SWI_METOBS_INTERNAL_PORT:-8085}/health' >/dev/null || exit 1"]
@@ -245,7 +255,7 @@ services:
     environment:
       - PORT=${SWI_METOBS_INTERNAL_PORT:-8085}
       - CORS_ALLOWED_ORIGINS=${CORS_ALLOWED_ORIGINS}
-      - API_ROOT_PATH=${SWI_METOBS_API_ROUTE?Variable not set}
+      - API_ROOT_PATH=/api
       # Redis caching (from swi-metobs-backend#13, "AROME-Arctic single-point forecast +
       # response caching" — still open as of this write. These vars are inert until that
       # PR merges; harmless to ship ahead of time.
@@ -295,13 +305,13 @@ services:
       retries: 3
       start_period: 600s
     environment:
-      - API_ROOT_PATH=${SWI_TITILER_API_ROUTE?Variable not set}
+      - API_ROOT_PATH=/tiles/
     networks:
       - internal
 
   # Shared response cache in front of titiler (10 min TTL, successful GET/HEAD only).
-  # It is the only thing Traefik routes to for the titiler route, and the frontend's
-  # same-origin proxy (staging) talks to it directly over the internal network.
+  # It is the only thing Traefik routes to for the titiler route (/tiles/), and the
+  # frontend's server talks to it directly over the internal network.
   # The nginx config is written at start-up (same pattern as redis' ACL file) because
   # Dokploy only deploys the stack file. `$$` is escaping for a literal `$`.
   # Titiler runs several replicas behind the Swarm VIP, so nginx resolves it through
@@ -322,7 +332,7 @@ services:
         failure_action: rollback
       labels:
         - "traefik.enable=true"
-        - "traefik.http.routers.titiller.rule=Host(`${SWI_APIS_HOST?Variable not set}`)  && PathPrefix(`${SWI_TITILER_API_ROUTE?Variable not set}`)"
+        - "traefik.http.routers.titiller.rule=Host(`${SWI_FRONTEND_HOST?Variable not set}`) && PathPrefix(`/tiles/`)"
         - "traefik.http.routers.titiller.entrypoints=websecure"
         - "traefik.http.routers.titiller.tls=true"
         - "traefik.http.routers.titiller.tls.certresolver=${TRAEFIK_CERT_RESOLVER-letsencrypt}"
@@ -337,8 +347,9 @@ services:
         - "traefik.http.middlewares.titillercors.headers.accesscontrolallowcredentials=true"
 
         # Middleware
-        - "traefik.http.middlewares.titiller-stripprefix.stripprefix.prefixes=${SWI_TITILER_API_ROUTE?Variable not set}"
+        - "traefik.http.middlewares.titiller-stripprefix.stripprefix.prefixes=/tiles"
 
+        - "traefik.http.routers.titiller.priority=20"
         - "traefik.http.routers.titiller.middlewares=swi-source-${SWI_EDGE:-direct},${SWI_AUTH_MIDDLEWARE:-swi-open},titiller-stripprefix,titillercors,swi-sechdrs"
     command:
       - sh
@@ -475,7 +486,7 @@ services:
           memory: 4G
       labels:
         - "traefik.enable=true"
-        - "traefik.http.routers.oeapi.rule=Host(`${SWI_APIS_HOST?Variable not set}`)  && PathPrefix(`${SWI_ELEVATION_API_ROUTE?Variable not set}`)"
+        - "traefik.http.routers.oeapi.rule=Host(`${SWI_FRONTEND_HOST?Variable not set}`) && PathPrefix(`/oeapi/`)"
         - "traefik.http.routers.oeapi.entrypoints=websecure"
         - "traefik.http.routers.oeapi.tls=true"
         - "traefik.http.routers.oeapi.tls.certresolver=${TRAEFIK_CERT_RESOLVER-letsencrypt}"
@@ -491,7 +502,7 @@ services:
         # Middleware: rewrite the public route prefix to the app's own /api/ prefix. The service
         # serves /api/v1/svalbard (Open Topo Data) and the deprecated Open-Elevation
         # /api/v1/lookup alias, so /oeapi/v1/svalbard and /oeapi/v1/lookup both work.
-        - "traefik.http.middlewares.rewrite-oeapi.replacepathregex.regex=^${SWI_ELEVATION_API_ROUTE?Variable not set}(.*)"
+        - "traefik.http.middlewares.rewrite-oeapi.replacepathregex.regex=^/oeapi/(.*)"
         - "traefik.http.middlewares.rewrite-oeapi.replacepathregex.replacement=/api/$$1"
 
         # The Open-Elevation image this service used to run emitted Access-Control-Allow-*
@@ -508,6 +519,7 @@ services:
         - "traefik.http.middlewares.oeapistrip.headers.customresponseheaders.Access-Control-Allow-Headers="
 
         # Apply middlewares
+        - "traefik.http.routers.oeapi.priority=20"
         - "traefik.http.routers.oeapi.middlewares=swi-source-${SWI_EDGE:-direct},${SWI_AUTH_MIDDLEWARE:-swi-open},rewrite-oeapi,oeapicors,oeapistrip,swi-sechdrs,swi-ratelimit-${SWI_EDGE:-direct}"
     healthcheck:
       test: ["CMD-SHELL", "curl -sSf 'http://127.0.0.1:5000/v1/svalbard?locations=78.22,15.62' >/dev/null || exit 1"]
@@ -523,12 +535,9 @@ services:
 
   # ── frontend ────────────────────────────────────────────────────────────
   # Nuxt (Nitro/Node) app, configured purely through NUXT_* variables at runtime.
-  #   Production: direct mode - the browser calls the api./mapserver. hosts itself
-  #     (NUXT_PUBLIC_ENDPOINTS_* are absolute URLs, NUXT_BACKEND_* stay empty, and
-  #     CORS_ALLOWED_ORIGINS must contain this host).
-  #   Staging: same-origin proxy mode - NUXT_PUBLIC_ENDPOINTS_* are relative and
-  #     NUXT_BACKEND_* point at the internal service names, so one basic-auth login on
-  #     this host covers the whole app.
+  # The browser calls the service paths on this same host, which Traefik routes straight to
+  # the services. NUXT_BACKEND_* are for the Nuxt server's own requests, over the internal
+  # network.
   # This service also owns the two shared Traefik auth middlewares used by every router:
   # swi-gate (basic auth, staging) and swi-open (no-op, production default).
 
@@ -556,6 +565,7 @@ services:
         - "traefik.http.routers.frontend.entrypoints=websecure"
         - "traefik.http.routers.frontend.tls=true"
         - "traefik.http.routers.frontend.tls.certresolver=${TRAEFIK_CERT_RESOLVER-letsencrypt}"
+        - "traefik.http.routers.frontend.priority=10"
         - "traefik.http.services.frontend.loadbalancer.server.port=3000"
         - "traefik.docker.network=dokploy-network"
 
@@ -608,7 +618,7 @@ services:
         # Umami events: the tracker posts them without credentials (fetch-credentials=omit), so
         # they must bypass the auth gate. The app only forwards events for its own website id.
         - "traefik.http.routers.frontend-umami.rule=Host(`${SWI_FRONTEND_HOST?Variable not set}`) && Path(`/_umami/api/send`)"
-        - "traefik.http.routers.frontend-umami.priority=100"
+        - "traefik.http.routers.frontend-umami.priority=40"
         - "traefik.http.routers.frontend-umami.entrypoints=websecure"
         - "traefik.http.routers.frontend-umami.tls=true"
         - "traefik.http.routers.frontend-umami.tls.certresolver=${TRAEFIK_CERT_RESOLVER-letsencrypt}"
@@ -622,15 +632,15 @@ services:
       retries: 3
       start_period: 30s
     environment:
-      - NUXT_PUBLIC_ENDPOINTS_API_METOBS=${NUXT_PUBLIC_ENDPOINTS_API_METOBS?Variable not set}
-      - NUXT_PUBLIC_ENDPOINTS_API_TILES=${NUXT_PUBLIC_ENDPOINTS_API_TILES?Variable not set}
-      - NUXT_PUBLIC_ENDPOINTS_API_ELEVATION=${NUXT_PUBLIC_ENDPOINTS_API_ELEVATION?Variable not set}
-      - NUXT_PUBLIC_ENDPOINTS_MAPSERVERS_MAPPROXY=${NUXT_PUBLIC_ENDPOINTS_MAPSERVERS_MAPPROXY?Variable not set}
+      - NUXT_PUBLIC_ENDPOINTS_API_METOBS=/api/v3
+      - NUXT_PUBLIC_ENDPOINTS_API_TILES=/tiles
+      - NUXT_PUBLIC_ENDPOINTS_API_ELEVATION=/oeapi/v1
+      - NUXT_PUBLIC_ENDPOINTS_MAPSERVERS_MAPPROXY=/mapserver
       - NUXT_PUBLIC_ENDPOINTS_API_UNIS=${NUXT_PUBLIC_ENDPOINTS_API_UNIS?Variable not set}
-      - NUXT_BACKEND_METOBS=${NUXT_BACKEND_METOBS:-}
-      - NUXT_BACKEND_TILES=${NUXT_BACKEND_TILES:-}
-      - NUXT_BACKEND_ELEVATION=${NUXT_BACKEND_ELEVATION:-}
-      - NUXT_BACKEND_MAPPROXY=${NUXT_BACKEND_MAPPROXY:-}
+      - NUXT_BACKEND_METOBS=http://met-public-api:${SWI_METOBS_INTERNAL_PORT:-8085}/v3
+      - NUXT_BACKEND_TILES=http://titiler-cache
+      - NUXT_BACKEND_ELEVATION=http://elevation_api:5000/api
+      - NUXT_BACKEND_MAPPROXY=http://mapproxy-server:8080
       - NUXT_BACKEND_UNIS=${NUXT_BACKEND_UNIS:-}
       - NUXT_PUBLIC_FEATURES_MOCK_API=false
       - NUXT_PUBLIC_MAP_DEFAULT_OPACITY=${NUXT_PUBLIC_MAP_DEFAULT_OPACITY:-100}

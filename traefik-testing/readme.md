@@ -28,10 +28,9 @@ openssl req -x509 -nodes -days 365 -newkey rsa:2048 \
 ```
 
 The `tls.yaml` in `dynamic/` already points at these files. `*.localhost` covers every
-hostname used here in one cert - the routed services (`mapserver.localhost`,
-`api.localhost`) and the Traefik dashboard (`dashboard.localhost`) are all a single level
+hostname used here in one cert - the app and its services (`portal.localhost`) and the Traefik dashboard (`dashboard.localhost`) are all a single level
 under `.localhost`, deliberately (a cert for `*.docker.localhost` would *not* cover
-`mapserver.localhost` - different wildcard scope - and `curl -k`/`--insecure` won't catch
+`portal.localhost` - different wildcard scope - and `curl -k`/`--insecure` won't catch
 that mismatch since it skips hostname verification entirely; a real browser will). These
 hostnames resolve to `127.0.0.1` automatically on most systems (Windows, macOS, and modern
 Linux resolvers) — no `/etc/hosts` edits needed.
@@ -73,11 +72,10 @@ docker stack ps swi
 
 ## 5. Verify routing
 
-- MapProxy: `https://mapserver.localhost/`
-- Met observations API: `https://api.localhost/public/health` (the bare `/public/` root
-  404s - neither this API nor Titiller define a root handler, only specific routes)
-- Titiller (tiles): `https://api.localhost/tiles/health`
-- Elevation API: `https://api.localhost/oeapi/v1/svalbard?locations=78.22,15.62` (legacy: `/oeapi/v1/lookup`)
+- MapProxy: `https://portal.localhost/mapserver/`
+- Met observations API: `https://portal.localhost/api/health`
+- Titiller (tiles): `https://portal.localhost/tiles/health`
+- Elevation API: `https://portal.localhost/oeapi/v1/svalbard?locations=78.22,15.62` (legacy: `/oeapi/v1/lookup`)
 
 (all through the self-signed cert — pass `-k`/`--insecure` with `curl`, or accept the
 browser warning, since it's a local CA)
@@ -92,10 +90,10 @@ one's intentionally different) — check it the same way, the header should stil
 just added by the app rather than Traefik.
 
 ```bash
-curl -k -I -H "Origin: https://example.com" https://mapserver.localhost/
-curl -k -I -H "Origin: https://example.com" https://api.localhost/tiles/
-curl -k -I -H "Origin: https://example.com" https://api.localhost/oeapi/
-curl -k -I -H "Origin: https://example.com" https://api.localhost/public/
+curl -k -I -H "Origin: https://example.com" https://portal.localhost/mapserver/
+curl -k -I -H "Origin: https://example.com" https://portal.localhost/tiles/
+curl -k -I -H "Origin: https://example.com" https://portal.localhost/oeapi/
+curl -k -I -H "Origin: https://example.com" https://portal.localhost/api/health
 ```
 
 Look for `access-control-allow-origin` in the response headers of each. A missing header on
