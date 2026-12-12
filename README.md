@@ -159,6 +159,28 @@ the difference.
 Both serve everything on `SWI_FRONTEND_HOST`, split by path (see the top of `stack.yml`), so
 one DNS record per environment is enough and one basic-auth login covers the whole app.
 
+### Rate limits
+
+Every public route is limited per visitor (an IPv4 address or an IPv6 /64), with 429 above the
+limit. The defaults are sized for about 60 students working behind one address:
+
+| Class | Routes | Requests/s | Burst | Concurrent | Variables (`..._AVG`, `..._BURST`) |
+|---|---|---|---|---|---|
+| tiles | `/mapserver/`, `/tiles/` | 300 | 6000 | 1000 (titiler) | `SWI_RATELIMIT_TILES`, `SWI_INFLIGHT_TILES` |
+| api | `/api/v3/`, `/oeapi/` | 60 | 600 | 200 | `SWI_RATELIMIT`, `SWI_INFLIGHT_API` |
+| app | the frontend | 200 | 6000 | - | `SWI_RATELIMIT_APP` |
+| umami | `/_umami/api/send` | 10 | 120 | - | `SWI_RATELIMIT_UMAMI` |
+
+**Institution networks.** Set `SWI_INSTITUTION_RULE` in Dokploy to a Traefik rule matching
+their ranges, to give them five times these limits:
+
+```sh
+SWI_INSTITUTION_RULE='ClientIP(`198.51.100.0/24`) || ClientIP(`203.0.113.0/24`)'
+```
+
+The ranges are not committed. Behind Cloudflare the rule can't match (Traefik sees Cloudflare's
+address), so the normal limits apply. After a release, watch the access log for 429s and tune.
+
 ### Cloudflare and blocking
 
 Both are off by default, and are set in Dokploy's environment (then redeploy). The full
