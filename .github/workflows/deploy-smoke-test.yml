@@ -261,10 +261,10 @@ jobs:
           body https://portal.localhost/api/health | jq -e '.status' >/dev/null
           body https://portal.localhost/api/openapi.json | jq -e '.info.title == "SWI MetObs API"' >/dev/null
           [ "$(code https://portal.localhost/api/docs)" = "200" ] || { echo "FAIL: /api/docs"; exit 1; }
-          body https://portal.localhost/mapserver/wmts/1.0.0/WMTSCapabilities.xml | grep -q '<Capabilities' \
+          body https://portal.localhost/mapserver/wmts/1.0.0/WMTSCapabilities.xml | grep '<Capabilities' >/dev/null \
             || { echo "FAIL: /mapserver does not reach MapProxy"; exit 1; }
           # FastAPI's 404 body is {"detail": ...}: an unknown /api path must not get it.
-          if body https://portal.localhost/api/not-a-route | grep -q '"detail":"Not Found"'; then
+          if body https://portal.localhost/api/not-a-route | grep '"detail":"Not Found"' >/dev/null; then
             echo "FAIL: /api paths beyond the listed ones reach metobs"; exit 1
           fi
           echo "OK: every path reaches its service"
@@ -274,12 +274,12 @@ jobs:
         run: |
           set -euo pipefail
           cache() { curl -k -s -D - -o /dev/null "https://portal.localhost/mapserver/$1" | tr -d '\r' | grep -i '^cache-control:' || true; }
-          cache wmts/1.0.0/WMTSCapabilities.xml | grep -q 'max-age=60' \
+          cache wmts/1.0.0/WMTSCapabilities.xml | grep 'max-age=60' >/dev/null \
             || { echo "FAIL: other MapProxy answers lost max-age=60"; exit 1; }
           for path in metadata/met_icechart/legend.html metadata/avalanche-forecast-0/legend.html \
                       wmts/met_icechart/webmercator/3/4/1.png; do
             header=$(cache "$path")
-            if echo "$header" | grep -q 'max-age=60'; then
+            if echo "$header" | grep 'max-age=60' >/dev/null; then
               echo "FAIL: Traefik overwrites the cache header of $path: $header"; exit 1
             fi
             echo "OK: $path keeps MapProxy's header: ${header:-none}"
@@ -316,26 +316,27 @@ jobs:
           refused() {
             for _ in $(seq 1 10); do curl -k -s -o /dev/null -w '%{http_code}\n' "$url"; done | grep -c '^429$' || true
           }
-          wait_for() { # $1 = test on the number of refused requests, as a [ ] operator and value
+          wait_for() { # $1 $2 = test on the number of refused requests, e.g. -gt 0
             for _ in $(seq 1 30); do
               count=$(refused)
-              # shellcheck disable=SC2086
-              [ "$count" $1 ] && return 0
+              test "$count" "$1" "$2" && return 0
               sleep 3
             done
-            echo "FAIL: $count of 10 requests refused, expected $1"; return 1
+            echo "FAIL: $count of 10 requests refused, expected $1 $2"; return 1
           }
 
           deploy SWI_RATELIMIT_AVG=1 SWI_RATELIMIT_BURST=2
-          wait_for "-gt 0"
+          wait_for -gt 0
           headers=$(for _ in $(seq 1 5); do curl -k -s -D - -o /dev/null -H "Origin: $origin" "$url"; done | tr -d '\r')
-          echo "$headers" | grep -A20 '^HTTP/[0-9.]* 429' | grep -iq '^access-control-allow-origin:' \
+          echo "$headers" | grep -A20 '^HTTP/[0-9.]* 429' | grep -i '^access-control-allow-origin:' >/dev/null \
             || { echo "FAIL: a 429 has no CORS header, so a browser would report a CORS error"; exit 1; }
           echo "OK: the API limit answers 429, with CORS headers"
 
+          # The backticks are Traefik's rule syntax, not a command substitution.
+          # shellcheck disable=SC2016
           deploy SWI_RATELIMIT_AVG=1 SWI_RATELIMIT_BURST=2 \
             'SWI_INSTITUTION_RULE=ClientIP(`0.0.0.0/0`) || ClientIP(`::/0`)'
-          wait_for "-eq 0"
+          wait_for -eq 0
           echo "OK: the institution route has its own, higher limit"
 
           deploy
