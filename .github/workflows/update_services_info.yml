@@ -4,22 +4,52 @@ on:
   push:
     branches-ignore:
       - "main"
+      # The App pushes deps/<image> branches (update-versions.yml). A GITHUB_TOKEN info
+      # commit on top would leave the PR head without checks; the info is regenerated
+      # when the approved PR lands on staging.
+      - "deps/**"
 
 jobs:
   run-script:
     runs-on: ubuntu-latest
     permissions:
-      # Give the default GITHUB_TOKEN write permission to commit and push the
-      # added or changed files to the repository.
+      # The info commit is pushed by the polar-night-shift App (its pushes start CI
+      # without an approval); GITHUB_TOKEN only pushes when the App token is missing.
       contents: write
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
+      - name: App token (PRs and pushes by the App start CI without an approval)
+        id: app
+        continue-on-error: true # without it, the built-in token is used (CI then waits for an approval)
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          client-id: ${{ vars.SWI_APP_CLIENT_ID }}
+          private-key: ${{ secrets.SWI_APP_PRIVATE_KEY }}
+          repositories: ${{ github.event.repository.name }}
+          permission-contents: write
+
+      - name: Commit identity
+        id: who
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+          APP_SLUG: ${{ steps.app.outputs.app-slug }}
+        run: |
+          if [ -n "$GH_TOKEN" ]; then
+            id=$(gh api "users/${APP_SLUG}%5Bbot%5D" --jq .id)
+            echo "name=${APP_SLUG}[bot]" >> "$GITHUB_OUTPUT"
+            echo "email=${id}+${APP_SLUG}[bot]@users.noreply.github.com" >> "$GITHUB_OUTPUT"
+          else
+            echo "name=github-actions[bot]" >> "$GITHUB_OUTPUT"
+            echo "email=41898282+github-actions[bot]@users.noreply.github.com" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Checkout repository  # zizmor: ignore[artipacked] credentials needed: EndBug/add-and-commit pushes the regenerated info
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           fetch-depth: 0
+          token: ${{ steps.app.outputs.token || secrets.GITHUB_TOKEN }}
 
       - name: Set up Python
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7
         with:
           python-version: "3.13"
 
@@ -31,9 +61,9 @@ jobs:
         run: |
           python update-info.py | tee output.txt
           if grep -q "Up-to-date - Nothing to change" output.txt; then
-            echo "version-updated=false" >> $GITHUB_OUTPUT
+            echo "version-updated=false" >> "$GITHUB_OUTPUT"
           else
-            echo "version-updated=true" >> $GITHUB_OUTPUT
+            echo "version-updated=true" >> "$GITHUB_OUTPUT"
           fi
 
       - name: Update release date if needed
@@ -45,15 +75,36 @@ jobs:
           if [ "$CURRENT_DATE" \< "$TODAY" ]; then
             jq --arg d "$TODAY" '.release_date = $d' info/version.json > info/version.json.tmp && \
               mv info/version.json.tmp info/version.json
-            echo "date_updated=true" >> $GITHUB_OUTPUT
+            echo "date_updated=true" >> "$GITHUB_OUTPUT"
           else
-            echo "date_updated=false" >> $GITHUB_OUTPUT
+            echo "date_updated=false" >> "$GITHUB_OUTPUT"
           fi
 
+      # pre-prod only receives promotion PRs, and its ruleset refuses direct pushes (GH013).
+      # The job still runs there, because main's ruleset requires this check on the
+      # pre-prod -> main PR. A stale release date is expected after a promotion
+      # (release-flow.yml dates the release on main); stale versions are not: they mean
+      # the staging branch was promoted before its info commit.
+      - name: Check pre-prod without committing
+        if: github.ref_name == 'pre-prod'
+        env:
+          VERSION_UPDATED: ${{ steps.run-script.outputs.version-updated }}
+        run: |
+          if [ "$VERSION_UPDATED" = "true" ]; then
+            echo "::error::info/version.json is out of date on pre-prod. Update it on the staging branch, then promote again."
+            exit 1
+          fi
+          echo "pre-prod info is up to date; nothing is committed here (the release date is set on main)." >> "$GITHUB_STEP_SUMMARY"
+
       - name: Commit changes
-        if: steps.run-script.outputs.version-updated == 'true' || steps.update_date.outputs.date_updated == 'true'
-        uses: EndBug/add-and-commit@v9
+        if: >-
+          github.ref_name != 'pre-prod' &&
+          (steps.run-script.outputs.version-updated == 'true' || steps.update_date.outputs.date_updated == 'true')
+        uses: EndBug/add-and-commit@a94899bca583c204427a224a7af87c02f9b325d5 # v9
         with:
           add: "info/version.json"
-          default_author: github_actions
+          author_name: ${{ steps.who.outputs.name }}
+          author_email: ${{ steps.who.outputs.email }}
+          committer_name: ${{ steps.who.outputs.name }}
+          committer_email: ${{ steps.who.outputs.email }}
           message: "[BOT] Update services version and release date"

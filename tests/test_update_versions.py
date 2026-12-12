@@ -10,6 +10,7 @@ from update_versions import (  # noqa: E402
     releases_between,
     replace_image,
     split_image,
+    update_type,
 )
 
 MAPPROXY_PATTERN = r"^trixie-p\d+\.\d+-mp\d+\.\d+\.\d+-(?P<version>\d+\.\d+\.\d+)$"
@@ -67,10 +68,10 @@ def test_traefik_keeps_v_prefix_and_precision():
 def test_split_image():
     assert split_image("redis:7.4-alpine") == ("registry-1.docker.io", "library/redis", "redis", "7.4-alpine")
     assert split_image("traefik:v3.6")[1] == "library/traefik"
-    assert split_image("ghcr.io/unis-svalbard-weather-information/swi-titiller:0.0.3") == (
+    assert split_image("ghcr.io/svalbard-watch/swi-titiller:0.0.3") == (
         "ghcr.io",
-        "unis-svalbard-weather-information/swi-titiller",
-        "ghcr.io/unis-svalbard-weather-information/swi-titiller",
+        "svalbard-watch/swi-titiller",
+        "ghcr.io/svalbard-watch/swi-titiller",
         "0.0.3",
     )
     assert split_image("localhost:5000/foo") is None
@@ -78,7 +79,7 @@ def test_split_image():
 
 
 def test_is_internal():
-    assert is_internal("ghcr.io/unis-svalbard-weather-information/swi-titiller")
+    assert is_internal("ghcr.io/svalbard-watch/swi-titiller")
     assert not is_internal("redis")
     assert not is_internal("ghcr.io/someone-else/swi-titiller")
 
@@ -108,3 +109,26 @@ def test_releases_between_truncates_to_pinned_precision():
     ]
     picked = [r["tag_name"] for r in releases_between(releases, (7, 4), (8, 0))]
     assert picked == ["8.0.0", "7.6.1", "7.6.0"]
+
+
+def test_update_type_from_real_bumps():
+    # Past deps/* pull requests in this repository.
+    assert update_type("7.4-alpine", "8.10-alpine") == "major"  # redis #32
+    assert update_type("8.10-alpine", "8.12-alpine") == "minor"  # redis #67
+    assert update_type("v3.7", "v3.8") == "minor"  # traefik #69
+    assert update_type("1.28-alpine", "1.31-alpine") == "minor"  # nginx #37
+    assert update_type("3.0.6", "3.0.7") == "patch"
+    assert update_type("3.4.0", "3.6.0") == "minor"
+
+
+def test_update_type_edge_cases():
+    assert update_type("1.2.3.4", "1.2.3.5") == "patch"  # a fourth part
+    assert update_type("3.1.0", "3.1.0") == "patch"  # same version, new tag
+    assert update_type("latest", "3.1.0") == "major"  # not a version: most care
+
+
+def test_update_type_with_tag_pattern():
+    old = "trixie-p3.13-mp8.1.1-0.0.24"
+    assert update_type(old, "trixie-p3.13-mp8.1.1-0.0.25", MAPPROXY_PATTERN) == "patch"
+    assert update_type(old, "trixie-p3.14-mp8.2.0-0.1.0", MAPPROXY_PATTERN) == "minor"
+    assert update_type(old, "trixie-p3.13-mp8.1.1-0.0.24", MAPPROXY_PATTERN) == "patch"
