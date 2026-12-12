@@ -140,6 +140,41 @@ def set_tag(stack_text, repo, tag):
     return "".join(lines), old_tags
 
 
+SERVICES_KEY = re.compile(r"^services:\s*(?:#.*)?$")
+TOP_LEVEL = re.compile(r"^[^\s#]")
+KEY_ONLY = re.compile(r"^(?P<indent> +)(?P<name>[^\s:#][^:#]*?)\s*:\s*(?:#.*)?$")
+
+
+def set_service_tag(stack_text, service, tag):
+    """The stack text with only the image line of one service pinned at `tag` (quotes and
+    comments kept), and the image it had, or None if the service has no plain image line.
+    Other services that use the same image keep their tag (rollback.py rolls back one
+    service, /hold pins an image everywhere)."""
+    lines = stack_text.splitlines(keepends=True)
+    in_services, service_indent, current, old = False, None, None, None
+    for index, line in enumerate(lines):
+        bare = line.rstrip("\r\n")
+        if SERVICES_KEY.match(bare):
+            in_services = True
+            continue
+        if TOP_LEVEL.match(bare):
+            in_services, current = False, None
+            continue
+        if not in_services:
+            continue
+        key = KEY_ONLY.match(bare)
+        if key and (service_indent is None or len(key["indent"]) <= service_indent):
+            service_indent, current = len(key["indent"]), key["name"].strip("\"'")
+            continue
+        match = IMAGE_LINE.match(bare)
+        if current == service and old is None and match and "@" not in match["image"]:
+            raw = match["image"]
+            quote = raw[0] if raw[0] in "\"'" else ""
+            old = raw.strip("\"'")
+            lines[index] = line[: match.start("image")] + f"{quote}{repository(old)}:{tag}{quote}" + line[match.end("image") :]
+    return "".join(lines), old
+
+
 def read_holds(holds_path):
     path = Path(holds_path)
     return json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}

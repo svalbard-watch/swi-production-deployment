@@ -37,6 +37,13 @@ jobs:
           git show origin/main:info/version.json > "$RUNNER_TEMP/main-version.json"
           args=("$RUNNER_TEMP/main-version.json" info/version.json)
           [ -f info/.release-baseline.json ] && args+=(info/.release-baseline.json)
+          # "Rolled back in production" warning: main's rollbacks and stack against pre-prod's
+          # stack. Main on the 2.0.9 layout has neither file: no warning.
+          if git show origin/main:info/rollbacks.json > "$RUNNER_TEMP/rollbacks.json" 2>/dev/null &&
+             git show origin/main:stack.yml > "$RUNNER_TEMP/main-stack.yml" 2>/dev/null && [ -f stack.yml ]; then
+            args+=(--rollbacks "$RUNNER_TEMP/rollbacks.json" --prod-version "$RUNNER_TEMP/main-version.json"
+                   --prod-stack "$RUNNER_TEMP/main-stack.yml" --head-stack stack.yml)
+          fi
           {
             echo "body<<EOF"
             python3 scripts/promotion_summary.py --production "${args[@]}"

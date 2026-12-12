@@ -8,11 +8,13 @@ on:
 
 jobs:
   release:
-    # A release is the promotion pre-prod -> main. Any other PR into main (a workflow backport,
-    # later a rollback) must not cut a release or the next staging branch (which needs this job).
+    # A release is the promotion pre-prod -> main, or a rollback (rollback/* -> main, see
+    # rollback-component.yml). Any other PR into main (a workflow backport) must not cut a
+    # release or the next staging branch (which needs this job).
     if: >-
       github.event_name == 'workflow_dispatch' ||
-      (github.event.pull_request.merged == true && github.event.pull_request.head.ref == 'pre-prod')
+      (github.event.pull_request.merged == true &&
+       (github.event.pull_request.head.ref == 'pre-prod' || startsWith(github.event.pull_request.head.ref, 'rollback/')))
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -91,14 +93,25 @@ jobs:
           VERSION: ${{ steps.get_version.outputs.version }}
           VERSION_NAME: ${{ steps.get_version.outputs.version_name }}
           IS_PRERELEASE: ${{ steps.get_version.outputs.is_prerelease }}
+          HEAD_REF: ${{ github.event.pull_request.head.ref }}
         # Still marked as a GitHub pre-release when an alpha/beta qualifier is set,
         # even though this is the "final" tag that ships from this cycle - it's
         # semantically still not a stable release.
+        # A rollback release says what was rolled back, from info/rollbacks.json.
         run: |
           args=()
           if [ "$IS_PRERELEASE" = "true" ]; then args+=(--prerelease); fi
+          notes="Release $VERSION_NAME version $VERSION"
+          if [[ "$HEAD_REF" == rollback/* ]]; then
+            pip install --quiet pyyaml
+            if rollback=$(python3 scripts/rollback.py notes --version "$VERSION"); then
+              notes="$rollback"
+            else
+              echo "::warning::$rollback"
+            fi
+          fi
           gh release create "$VERSION" --repo "$GITHUB_REPOSITORY" --title "$VERSION" \
-            --notes "Release $VERSION_NAME version $VERSION" "${args[@]}"
+            --notes "$notes" "${args[@]}"
 
       - name: Create the release/X.Y.Z historical marker branch
         # A pure snapshot, created once and never touched again - this is what
@@ -147,13 +160,20 @@ jobs:
           repositories: ${{ github.event.repository.name }}
           permission-contents: write
 
+      # After a rollback, pre-prod may hold newer work than main (a staging promotion that
+      # has not shipped yet). Then it keeps its content and main becomes an ancestor, as
+      # `git merge -s ours main` would do: a commit with pre-prod's tree and both parents,
+      # made through the API. The rolled-back version stays there; the promotion PRs warn
+      # about it (scripts/promotion_summary.py). Otherwise pre-prod is fast-forwarded, as
+      # after every normal release.
       - name: Sync pre-prod to match what just shipped
         continue-on-error: true
         env:
           GH_TOKEN: ${{ steps.app.outputs.token }}
           SHIPPED: ${{ steps.shipped.outputs.sha }}
+          VERSION: ${{ steps.get_version.outputs.version }}
         run: |
-          if [ -z "$(git rev-list origin/pre-prod..HEAD)" ]; then
+          if [ -z "$(git rev-list "origin/pre-prod..$SHIPPED")" ]; then
             echo "pre-prod already matches main - nothing to sync."
             exit 0
           fi
@@ -161,8 +181,20 @@ jobs:
             echo "::warning::No polar-night-shift App token (check the SWI_APP_CLIENT_ID variable and SWI_APP_PRIVATE_KEY secret) - cannot sync pre-prod. pre-prod stays behind main until someone syncs it manually (git push origin main:pre-prod)."
             exit 1
           fi
-          if gh api --method PATCH "repos/$GITHUB_REPOSITORY/git/refs/heads/pre-prod" -f sha="$SHIPPED"; then
-            echo "pre-prod synced to $SHIPPED."
+          target="$SHIPPED"
+          if ! git merge-base --is-ancestor origin/pre-prod "$SHIPPED"; then
+            target=$(gh api --method POST "repos/$GITHUB_REPOSITORY/git/commits" \
+              -f message="Merge main ($VERSION) into pre-prod, keeping pre-prod's content" \
+              -f tree="$(git rev-parse 'origin/pre-prod^{tree}')" \
+              -f "parents[]=$(git rev-parse origin/pre-prod)" -f "parents[]=$SHIPPED" --jq .sha) || target=""
+            if [ -z "$target" ]; then
+              echo "::warning::Could not create the merge commit that keeps pre-prod's content. Sync it by hand: git merge -s ours origin/main on pre-prod."
+              exit 1
+            fi
+            echo "pre-prod holds newer work than main: keeping its content (merge commit $target)."
+          fi
+          if gh api --method PATCH "repos/$GITHUB_REPOSITORY/git/refs/heads/pre-prod" -f sha="$target"; then
+            echo "pre-prod synced to $target."
           else
             echo "::warning::pre-prod could not be synced to main ($SHIPPED): the App's update was rejected. Check that polar-night-shift is still on the bypass list of both pre-prod rulesets. pre-prod stays behind main until this is fixed or someone syncs it manually (git push origin main:pre-prod); the next staging promotion PR will show every commit since the last successful sync."
             exit 1
@@ -175,6 +207,8 @@ jobs:
     # fresh one, which just sits open collecting image bumps (see
     # update-versions.yml) until someone promotes it via a PR into pre-prod.
     needs: release
+    # Not after a rollback: the cycle that is open goes on (realign-staging below).
+    if: github.event_name == 'workflow_dispatch' || github.event.pull_request.head.ref == 'pre-prod'
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -296,6 +330,125 @@ jobs:
         # silently never catches this, and the new branch would sit unpromoted until
         # its daily fallback schedule next runs. workflow_dispatch is explicitly
         # exempt from that restriction, so dispatch it directly instead of waiting.
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: gh workflow run ensure-preprod-pr.yml --ref main
+
+  realign-staging:
+    # After a rollback release X.Y.Z (rollback/* -> main), the open staging cycle goes on
+    # under the next free number: the branch is renamed to staging/X.Y.(Z+1) (open PRs
+    # follow a rename), its baseline starts at the rollback release, and it gets main's
+    # info/rollbacks.json, so the next promotion cannot drop the file from main. The
+    # rolled-back version stays on the branch; the promotion PRs warn about it.
+    needs: release
+    if: startsWith(github.event.pull_request.head.ref, 'rollback/')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      actions: write
+    steps:
+      - name: App token (PRs and pushes by the App start CI without an approval)
+        id: app
+        continue-on-error: true # without it, the built-in token is used (CI then waits for an approval)
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          client-id: ${{ vars.SWI_APP_CLIENT_ID }}
+          private-key: ${{ secrets.SWI_APP_PRIVATE_KEY }}
+          repositories: ${{ github.event.repository.name }}
+          permission-contents: write
+
+      - name: Commit identity
+        id: who
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+          APP_SLUG: ${{ steps.app.outputs.app-slug }}
+        run: |
+          if [ -n "$GH_TOKEN" ]; then
+            id=$(gh api "users/${APP_SLUG}%5Bbot%5D" --jq .id)
+            git config --global user.name "${APP_SLUG}[bot]"
+            git config --global user.email "${id}+${APP_SLUG}[bot]@users.noreply.github.com"
+          else
+            git config --global user.name "github-actions[bot]"
+            git config --global user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          fi
+
+      - name: Checkout main  # zizmor: ignore[artipacked] credentials needed: pushes the realigned staging branch (git push)
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: main
+          fetch-depth: 0
+          token: ${{ steps.app.outputs.token || secrets.GITHUB_TOKEN }}
+
+      - name: Find the open staging branch
+        id: staging
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token || secrets.GITHUB_TOKEN }}
+        run: |
+          active=()
+          for branch in $(gh api "repos/$GITHUB_REPOSITORY/branches?per_page=100" \
+            --jq '.[] | select(.name | startswith("staging/")) | .name'); do
+            if [ -n "$(git rev-list "HEAD..origin/$branch" 2>/dev/null)" ]; then active+=("$branch"); fi
+          done
+          release=$(jq -r '.release' info/version.json)
+          IFS='.' read -r major minor patch <<< "$release"
+          new="staging/${major}.${minor}.$((patch + 1))"
+          {
+            echo "release=$release"
+            echo "new=$new"
+          } >> "$GITHUB_OUTPUT"
+          if [ "${#active[@]}" -ne 1 ]; then
+            echo "::warning::Expected one open staging branch after the rollback release $release, found ${#active[@]} (${active[*]}). Realign it by hand: rename it to $new, then run scripts/rollback.py realign --rollback-release $release on it."
+            exit 0
+          fi
+          echo "old=${active[0]}" >> "$GITHUB_OUTPUT"
+
+      - name: Rename it to the next free number
+        if: steps.staging.outputs.old != ''
+        id: rename
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token || secrets.GITHUB_TOKEN }}
+          OLD: ${{ steps.staging.outputs.old }}
+          NEW: ${{ steps.staging.outputs.new }}
+        run: |
+          if [ "$OLD" != "$NEW" ]; then
+            if gh api "repos/$GITHUB_REPOSITORY/branches/$NEW" >/dev/null 2>&1; then
+              echo "::warning::$NEW already exists: not renaming $OLD. Realign by hand."
+              exit 0
+            fi
+            gh api --method POST "repos/$GITHUB_REPOSITORY/branches/$OLD/rename" -f new_name="$NEW" >/dev/null
+            # The rename finishes in the background; pushes to the new name wait for it.
+            for _ in $(seq 1 30); do
+              gh api "repos/$GITHUB_REPOSITORY/branches/$NEW" >/dev/null 2>&1 && break
+              sleep 2
+            done
+          fi
+          echo "branch=$NEW" >> "$GITHUB_OUTPUT"
+
+      - name: Realign it after the rollback release
+        if: steps.rename.outputs.branch != ''
+        env:
+          BRANCH: ${{ steps.rename.outputs.branch }}
+          RELEASE: ${{ steps.staging.outputs.release }}
+        run: |
+          pip install --quiet pyyaml
+          git fetch --quiet origin "$BRANCH"
+          git worktree add --quiet "$RUNNER_TEMP/staging" "origin/$BRANCH"
+          cp info/rollbacks.json "$RUNNER_TEMP/staging/info/rollbacks.json"
+          cd "$RUNNER_TEMP/staging"
+          # main's script (the branch may predate it), on the staging branch's files
+          python3 "$GITHUB_WORKSPACE/scripts/rollback.py" realign --rollback-release "$RELEASE"
+          git add info/version.json info/.release-baseline.json info/rollbacks.json
+          if git diff --cached --quiet; then
+            echo "Nothing to realign on $BRANCH."
+            exit 0
+          fi
+          git commit -m "Continue the release cycle after the rollback release $RELEASE"
+          git push origin "HEAD:refs/heads/$BRANCH"
+
+      - name: Trigger the pre-prod promotion PR check
+        # Only needed when the App token was missing: a push by the App starts
+        # ensure-preprod-pr.yml by itself (see cut-next-staging-branch).
+        if: steps.rename.outputs.branch != '' && steps.app.outputs.token == ''
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: gh workflow run ensure-preprod-pr.yml --ref main
