@@ -51,7 +51,11 @@ jobs:
         # If pre-prod -> main gets merged while that fix-PR is still open, production
         # ships without the fix. Runs before the expensive stack-boot steps below so
         # it fails fast.
-        if: github.event_name != 'pull_request' || github.event.pull_request.base.ref == 'main'
+        # Not for a rollback PR (rollback/* -> main, rollback-component.yml): it ships one
+        # older image straight from main, and must not wait for the staging cycle.
+        if: >-
+          github.event_name != 'pull_request' ||
+          (github.event.pull_request.base.ref == 'main' && !startsWith(github.head_ref, 'rollback/'))
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |

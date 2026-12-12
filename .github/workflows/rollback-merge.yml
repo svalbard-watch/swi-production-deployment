@@ -1,0 +1,112 @@
+name: Merge an approved rollback
+
+# Fast lane for the rollback PRs of rollback-component.yml (rollback/* -> main). The Main
+# ruleset wants 2 approvals; a rollback needs only ONE, from a maintainer (admin or
+# maintain on this repository: the devops-team, as for /ignore), on the PR's latest
+# commit, with smoke-test, run-script and the Image security gate green and no failed
+# check. polar-night-shift then merges it, as a bypass actor of the Main ruleset
+# (pull_request mode; set by an admin).
+#
+# Runs on every review, and again when one of the checks finishes, so an approval given
+# before the checks are done still merges. scripts/rollback.py merge-check decides.
+#
+# workflow_run is safe here: the job never checks out or runs the PR's code (it checks out
+# main for the script and reads the PR through the API), the head branch name only goes to
+# gh as an argument through env, and merge-check refuses a branch from a fork.
+
+on:  # zizmor: ignore[dangerous-triggers] no PR code runs; see above
+  pull_request_review:
+    types: [submitted]
+  workflow_run:
+    workflows: ["Deployment smoke test", "Scan deployed images", "Update version info"]
+    types: [completed]
+
+concurrency:
+  group: rollback-merge-${{ github.event.pull_request.number || github.event.workflow_run.head_branch }}
+  cancel-in-progress: false
+
+jobs:
+  merge:
+    if: >-
+      startsWith(github.event.pull_request.head.ref || github.event.workflow_run.head_branch, 'rollback/')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: read
+      checks: read
+    steps:
+      - name: Find the PR
+        id: pr
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          NUMBER: ${{ github.event.pull_request.number }}
+          HEAD_BRANCH: ${{ github.event.workflow_run.head_branch }}
+        run: |
+          if [ -z "$NUMBER" ]; then
+            NUMBER=$(gh pr list --repo "$GITHUB_REPOSITORY" --head "$HEAD_BRANCH" --base main --state open \
+              --json number --jq '.[0].number')
+          fi
+          if [ -z "$NUMBER" ]; then
+            echo "No open rollback PR for $HEAD_BRANCH." >> "$GITHUB_STEP_SUMMARY"
+          fi
+          echo "number=$NUMBER" >> "$GITHUB_OUTPUT"
+
+      - name: Checkout main (scripts only)
+        if: steps.pr.outputs.number != ''
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: main
+          persist-credentials: false
+
+      - name: App token
+        if: steps.pr.outputs.number != ''
+        id: app
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          client-id: ${{ vars.SWI_APP_CLIENT_ID }}
+          private-key: ${{ secrets.SWI_APP_PRIVATE_KEY }}
+          repositories: ${{ github.event.repository.name }}
+          permission-contents: write
+          permission-pull-requests: write
+
+      - name: Gather the PR, its reviews and its checks
+        if: steps.pr.outputs.number != ''
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          NUMBER: ${{ steps.pr.outputs.number }}
+        run: |
+          dir="$RUNNER_TEMP/merge"
+          mkdir -p "$dir"
+          gh api "repos/$GITHUB_REPOSITORY/pulls/$NUMBER" > "$dir/pr.json"
+          gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/pulls/$NUMBER/reviews" | jq 'add // []' > "$dir/reviews.json"
+          echo '{}' > "$dir/permissions.json"
+          for login in $(jq -r '[.[] | select(.state == "APPROVED") | .user.login] | unique | .[]' "$dir/reviews.json"); do
+            permission=$(gh api "repos/$GITHUB_REPOSITORY/collaborators/$login/permission" --jq .permission || echo none)
+            jq --arg l "$login" --arg p "$permission" '.[$l] = $p' "$dir/permissions.json" > "$dir/p.tmp"
+            mv "$dir/p.tmp" "$dir/permissions.json"
+          done
+          # gh pr checks exits non-zero while a check is pending or failed: the JSON is still printed.
+          gh pr checks "$NUMBER" --repo "$GITHUB_REPOSITORY" --json name,bucket > "$dir/checks.json" || true
+          [ -s "$dir/checks.json" ] || echo '[]' > "$dir/checks.json"
+
+      - name: Decide
+        if: steps.pr.outputs.number != ''
+        id: decide
+        env:
+          APP_SLUG: ${{ steps.app.outputs.app-slug }}
+        run: |
+          dir="$RUNNER_TEMP/merge"
+          python3 -m pip install --quiet pyyaml  # rollback.py imports update-info.py
+          python3 scripts/rollback.py merge-check "$dir/pr.json" "$dir/reviews.json" "$dir/permissions.json" \
+            "$dir/checks.json" --author "${APP_SLUG}[bot]" --github-output "$GITHUB_OUTPUT" \
+            | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - name: Merge as polar-night-shift
+        if: steps.decide.outputs.ready == 'true'
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+          NUMBER: ${{ steps.pr.outputs.number }}
+        run: |
+          sha=$(jq -r .head.sha "$RUNNER_TEMP/merge/pr.json")
+          gh pr merge "$NUMBER" --repo "$GITHUB_REPOSITORY" --merge --admin --match-head-commit "$sha"
+          echo "Merged #$NUMBER ($sha)." >> "$GITHUB_STEP_SUMMARY"

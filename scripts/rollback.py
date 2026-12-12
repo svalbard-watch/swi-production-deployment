@@ -18,6 +18,11 @@ realign). Every command works on the checkout in the current directory.
       On a checkout of the active staging branch, after the rollback release: the cycle
       baseline now starts at X.Y.Z, and the placeholder release is the next patch, unless a
       component bump on the branch decides more. Prints the branch's new name.
+  rollback.py merge-check PR_JSON REVIEWS_JSON PERMISSIONS_JSON CHECKS_JSON --author LOGIN
+                          [--github-output FILE]
+      For rollback-merge.yml: may this rollback PR be merged now? Prints what is missing,
+      or "ready", and writes ready=true|false. The JSON files are the GitHub API answers
+      (pull request, its reviews, {login: permission}, `gh pr checks --json name,bucket`).
 
 Only the given service changes: another service that uses the same image keeps its tag.
 
@@ -303,6 +308,54 @@ def realign(rollback_release):
     return f"staging/{placeholder}"
 
 
+# ---- merge-check (rollback-merge.yml) --------------------------------------------------
+
+REQUIRED_CHECKS = ("smoke-test", "run-script", "Image security gate")  # the Main ruleset's
+MERGERS = ("admin", "maintain")  # the devops-team's access, as for /ignore
+
+
+def merge_problems(pr, reviews, permissions, checks, author):
+    """What stops the App from merging this rollback PR now; empty when it may merge."""
+    head = pr.get("head") or {}
+    if not str(head.get("ref", "")).startswith("rollback/"):
+        return ["not a rollback/* branch"]
+    if (head.get("repo") or {}).get("full_name") != ((pr.get("base") or {}).get("repo") or {}).get("full_name"):
+        return ["the branch is not in this repository"]
+    problems = []
+    if pr.get("state") != "open" or pr.get("draft"):
+        problems.append("the PR is not open and ready for review")
+    if (pr.get("base") or {}).get("ref") != "main":
+        problems.append("the PR does not target main")
+    if (pr.get("user") or {}).get("login") != author:
+        problems.append(f"the PR was not opened by {author}")
+    if "rollback" not in [label.get("name") for label in pr.get("labels") or []]:
+        problems.append("the PR has no `rollback` label")
+
+    latest = {}
+    for review in reviews:  # in API order: oldest first; a later verdict replaces an earlier one
+        if review.get("state") in ("APPROVED", "CHANGES_REQUESTED", "DISMISSED"):
+            latest[(review.get("user") or {}).get("login")] = review
+    if any(r["state"] == "CHANGES_REQUESTED" for r in latest.values()):
+        problems.append("changes were requested")
+    approvers = [
+        login for login, r in latest.items()
+        if r["state"] == "APPROVED" and r.get("commit_id") == head.get("sha") and permissions.get(login) in MERGERS
+    ]
+    if not approvers:
+        problems.append("no approval on the latest commit from a maintainer")
+
+    buckets = {}
+    for check in checks:
+        buckets.setdefault(check.get("name"), []).append(check.get("bucket"))
+    for name in REQUIRED_CHECKS:
+        if "pass" not in buckets.get(name, []):
+            problems.append(f"`{name}` has not passed")
+    failed = sorted(n for n, b in buckets.items() if "fail" in b or "cancel" in b)
+    if failed:
+        problems.append("failed checks: " + ", ".join(f"`{n}`" for n in failed))
+    return problems
+
+
 # ---- command line ----------------------------------------------------------------------
 
 
@@ -324,6 +377,11 @@ def main(argv=None, list_tags=update_versions.list_tags):
     r = sub.add_parser("realign")
     r.add_argument("--rollback-release", required=True)
     r.add_argument("--github-output", default="")
+    m = sub.add_parser("merge-check")
+    for name in ("pr", "reviews", "permissions", "checks"):
+        m.add_argument(name)
+    m.add_argument("--author", required=True)
+    m.add_argument("--github-output", default="")
     args = parser.parse_args(argv)
 
     try:
@@ -349,6 +407,12 @@ def main(argv=None, list_tags=update_versions.list_tags):
             if text is None:
                 raise RollbackError(f"No rollback recorded for release {args.version} in {ROLLBACKS_PATH}.")
             print(text)
+            return 0
+        if args.command == "merge-check":
+            loaded = [json.loads(Path(f).read_text(encoding="utf-8")) for f in (args.pr, args.reviews, args.permissions, args.checks)]
+            problems = merge_problems(*loaded, author=args.author)
+            print("ready" if not problems else "Not merged yet: " + "; ".join(problems) + ".")
+            write_outputs(args.github_output, {"ready": "false" if problems else "true"})
             return 0
         name = realign(args.rollback_release)
         print(name)

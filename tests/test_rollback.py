@@ -377,3 +377,106 @@ def test_cli_realign(staging, capsys):
     assert run("realign", "--rollback-release", "3.0.1", "--github-output", str(out_file)) == 0
     assert capsys.readouterr().out.endswith("staging/3.0.2\n")
     assert out_file.read_text() == "branch=staging/3.0.2\n"
+
+
+# ---- merge-check -----------------------------------------------------------------------
+
+BOT = "polar-night-shift[bot]"
+SHA = "abc123"
+
+
+def pr_json(**changes):
+    pr = {
+        "state": "open",
+        "draft": False,
+        "user": {"login": BOT},
+        "labels": [{"name": "rollback"}],
+        "head": {"ref": "rollback/titiler-cache-1.29-alpine-slim", "sha": SHA, "repo": {"full_name": "svalbard-watch/d"}},
+        "base": {"ref": "main", "repo": {"full_name": "svalbard-watch/d"}},
+    }
+    pr.update(changes)
+    return pr
+
+
+def review(login, state, commit=SHA):
+    return {"user": {"login": login}, "state": state, "commit_id": commit}
+
+
+GREEN = [{"name": n, "bucket": "pass"} for n in rollback.REQUIRED_CHECKS] + [{"name": "merge", "bucket": "pending"}]
+MAINTAINERS = {"ana": "maintain", "bo": "admin", "cy": "write"}
+
+
+def problems(pr=None, reviews=None, checks=None):
+    return rollback.merge_problems(
+        pr or pr_json(), [review("ana", "APPROVED")] if reviews is None else reviews, MAINTAINERS,
+        GREEN if checks is None else checks, BOT,
+    )
+
+
+def test_merge_ready():
+    assert problems() == []
+    assert problems(reviews=[review("cy", "APPROVED"), review("bo", "COMMENTED"), review("bo", "APPROVED")]) == []
+
+
+def test_merge_not_a_rollback():
+    assert problems(pr_json(head={"ref": "staging/3.0.1"})) == ["not a rollback/* branch"]
+    fork = pr_json(head={"ref": "rollback/x-1", "sha": SHA, "repo": {"full_name": "someone/d"}})
+    assert problems(fork) == ["the branch is not in this repository"]
+
+
+def test_merge_pr_shape():
+    pr = pr_json(state="closed", user={"login": "cy"}, labels=[], base={"ref": "pre-prod", "repo": {"full_name": "svalbard-watch/d"}})
+    assert problems(pr) == [
+        "the PR is not open and ready for review",
+        "the PR does not target main",
+        f"the PR was not opened by {BOT}",
+        "the PR has no `rollback` label",
+    ]
+    assert problems(pr_json(draft=True)) == ["the PR is not open and ready for review"]
+
+
+@pytest.mark.parametrize(
+    "reviews",
+    [
+        [],
+        [review("cy", "APPROVED")],  # write access is not enough
+        [review("ana", "APPROVED", commit="old")],  # approved an earlier commit
+        [review("ana", "APPROVED"), review("ana", "DISMISSED")],
+    ],
+)
+def test_merge_needs_a_maintainer_approval(reviews):
+    assert problems(reviews=reviews) == ["no approval on the latest commit from a maintainer"]
+
+
+def test_merge_blocked_by_requested_changes():
+    assert problems(reviews=[review("ana", "APPROVED"), review("cy", "CHANGES_REQUESTED")]) == ["changes were requested"]
+    assert problems(reviews=[review("cy", "CHANGES_REQUESTED"), review("cy", "APPROVED"), review("ana", "APPROVED")]) == []
+
+
+def test_merge_needs_green_checks():
+    checks = [
+        {"name": "smoke-test", "bucket": "pending"},
+        {"name": "run-script", "bucket": "fail"},
+        {"name": "run-script", "bucket": "pass"},  # an older run
+        {"name": "CodeQL", "bucket": "cancel"},
+    ]
+    assert problems(checks=checks) == [
+        "`smoke-test` has not passed",
+        "`Image security gate` has not passed",
+        "failed checks: `CodeQL`, `run-script`",
+    ]
+
+
+def test_cli_merge_check(tmp_path, capsys):
+    files = []
+    for name, data in (("pr", pr_json()), ("reviews", []), ("perms", MAINTAINERS), ("checks", GREEN)):
+        files.append(tmp_path / f"{name}.json")
+        files[-1].write_text(json.dumps(data))
+    out_file = tmp_path / "out.txt"
+    assert run("merge-check", *map(str, files), "--author", BOT, "--github-output", str(out_file)) == 0
+    assert capsys.readouterr().out == "Not merged yet: no approval on the latest commit from a maintainer.\n"
+    assert out_file.read_text() == "ready=false\n"
+    files[1].write_text(json.dumps([review("bo", "APPROVED")]))
+    assert run("merge-check", *map(str, files), "--author", BOT, "--github-output", str(out_file)) == 0
+    assert capsys.readouterr().out == "ready\n"
+    assert out_file.read_text() == "ready=false\nready=true\n"
