@@ -130,6 +130,17 @@ jobs:
         with:
           persist-credentials: false
 
+      - name: App token (the gate comment is written by polar-night-shift)
+        id: app
+        if: github.event_name == 'pull_request'
+        continue-on-error: true # fork and Dependabot PRs get no secrets: the built-in token posts instead
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          client-id: ${{ vars.SWI_APP_CLIENT_ID }}
+          private-key: ${{ secrets.SWI_APP_PRIVATE_KEY }}
+          repositories: ${{ github.event.repository.name }}
+          permission-pull-requests: write
+
       - name: Download the scan reports
         uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
         with:
@@ -142,8 +153,12 @@ jobs:
           set -euo pipefail
           : > comment-id.txt
           if [ -n "$PR" ]; then
-            # Only the comment written by this workflow's bot counts: nobody else can forge an acknowledgement.
-            gh api --paginate "repos/$GITHUB_REPOSITORY/issues/$PR/comments"               --jq '.[] | select(.user.login == "github-actions[bot]" and (.body | contains("<!-- swi-image-gate -->"))) | .id'               | head -1 > comment-id.txt
+            # Only a gate comment written by the bots counts (polar-night-shift, or github-actions on
+            # PRs from before the switch), and only one that starts with the marker: nobody else can
+            # forge an acknowledgement, and a bot reply quoting the marker does not count.
+            gh api --paginate "repos/$GITHUB_REPOSITORY/issues/$PR/comments" \
+              --jq '.[] | select((.user.login == "polar-night-shift[bot]" or .user.login == "github-actions[bot]") and (.body | startswith("<!-- swi-image-gate -->"))) | .id' \
+              | tail -1 > comment-id.txt
           fi
           : > old-comment.md
           if [ -s comment-id.txt ]; then
@@ -163,12 +178,20 @@ jobs:
 
       - name: Post the result on the PR
         if: github.event_name == 'pull_request'
+        env:
+          APP_TOKEN: ${{ steps.app.outputs.token }}
         run: |
           set -euo pipefail
+          # As polar-night-shift when its token exists. The built-in token is the fallback, also for
+          # a gate comment the App may not edit (one github-actions[bot] wrote before the switch).
+          post() {
+            if [ -n "$APP_TOKEN" ] && GH_TOKEN="$APP_TOKEN" gh api "$@" >/dev/null; then return 0; fi
+            gh api "$@" >/dev/null
+          }
           if [ -s comment-id.txt ]; then
-            gh api --method PATCH "repos/$GITHUB_REPOSITORY/issues/comments/$(cat comment-id.txt)" -F body=@comment.md >/dev/null
+            post --method PATCH "repos/$GITHUB_REPOSITORY/issues/comments/$(cat comment-id.txt)" -F body=@comment.md
           else
-            gh api --method POST "repos/$GITHUB_REPOSITORY/issues/$PR/comments" -F body=@comment.md >/dev/null
+            post --method POST "repos/$GITHUB_REPOSITORY/issues/$PR/comments" -F body=@comment.md
           fi
 
       - name: Fail when the gate failed

@@ -22,8 +22,9 @@ name: PR commands
 # /name, /add-ref, /hold and /unhold commit to the PR branch as the polar-night-shift App, so the
 # push runs the PR checks again (a GITHUB_TOKEN push would not). /name and /add-ref work on
 # staging/* -> pre-prod PRs; /hold and /unhold also on the pre-prod -> main PR, which needs the App
-# in the Pre-prod ruleset's bypass list. The gate comment stays github-actions[bot]'s: the gate
-# trusts acknowledgements from that author only.
+# in the Pre-prod ruleset's bypass list. The replies and the gate comment are written by the App
+# too (the built-in token when the App token cannot be made); the gate trusts acknowledgements only
+# in a comment by one of the two bots that starts with the gate marker.
 
 on:
   issue_comment:
@@ -69,19 +70,33 @@ jobs:
         run: |
           echo "command=$(python3 tools/scripts/pr_commands.py parse | python3 -c 'import json,sys; print(json.load(sys.stdin)["command"] or "")')" >> "$GITHUB_OUTPUT"
 
+      - name: App token for the replies and the gate comment
+        id: voice
+        if: steps.parse.outputs.command != ''
+        continue-on-error: true # without it, the built-in token writes them, as github-actions[bot]
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          client-id: ${{ vars.SWI_APP_CLIENT_ID }}
+          private-key: ${{ secrets.SWI_APP_PRIVATE_KEY }}
+          repositories: ${{ github.event.repository.name }}
+          permission-pull-requests: write
+
       - name: Check who is asking
         id: who
         if: steps.parse.outputs.command != ''
         env:
           COMMAND: ${{ steps.parse.outputs.command }}
+          APP_TOKEN: ${{ steps.voice.outputs.token }}
         run: |
           permission=$(gh api "repos/$GITHUB_REPOSITORY/collaborators/$ACK_USER/permission" --jq .permission || echo none)
           if [ "$permission" = "admin" ] || [ "$permission" = "maintain" ]; then
             echo "allowed=true" >> "$GITHUB_OUTPUT"
           else
             echo "allowed=false" >> "$GITHUB_OUTPUT"
-            gh pr comment "$PR" --repo "$GITHUB_REPOSITORY" \
-              --body "@$ACK_USER only maintainers (the devops-team) can use \`$COMMAND\`."
+            reply="@$ACK_USER only maintainers (the devops-team) can use \`$COMMAND\`."
+            if [ -z "$APP_TOKEN" ] || ! GH_TOKEN="$APP_TOKEN" gh pr comment "$PR" --repo "$GITHUB_REPOSITORY" --body "$reply"; then
+              gh pr comment "$PR" --repo "$GITHUB_REPOSITORY" --body "$reply"
+            fi
           fi
 
       - name: Read the pull request
@@ -97,15 +112,23 @@ jobs:
         if: steps.who.outputs.allowed == 'true' && steps.parse.outputs.command == '/ignore'
         env:
           SHA: ${{ steps.pr.outputs.sha }}
+          APP_TOKEN: ${{ steps.voice.outputs.token }}
         run: |
           set -uo pipefail
+          # As polar-night-shift when its token exists; the built-in token otherwise, and for a gate
+          # comment the App may not edit (one github-actions[bot] wrote before the switch).
+          post() {
+            if [ -n "$APP_TOKEN" ] && GH_TOKEN="$APP_TOKEN" gh api "$@" >/dev/null; then return 0; fi
+            gh api "$@" >/dev/null
+          }
           # The images in the PR head's stack (data only): the default branch may be older.
           gh api "repos/$GITHUB_REPOSITORY/contents/stack.yml?ref=$SHA" --jq .content | base64 -d > head-stack.yml \
             || : > head-stack.yml
-          # The acknowledgements live in the gate's own comment (written by the bot only).
+          # The acknowledgements live in the gate's own comment: written by one of the bots and
+          # starting with the marker (a bot reply quoting the marker does not count).
           gh api --paginate "repos/$GITHUB_REPOSITORY/issues/$PR/comments" \
-            --jq '.[] | select(.user.login == "github-actions[bot]" and (.body | contains("<!-- swi-image-gate -->"))) | .id' \
-            | head -1 > comment-id.txt
+            --jq '.[] | select((.user.login == "polar-night-shift[bot]" or .user.login == "github-actions[bot]") and (.body | startswith("<!-- swi-image-gate -->"))) | .id' \
+            | tail -1 > comment-id.txt
           : > comment.md
           if [ -s comment-id.txt ]; then
             gh api "repos/$GITHUB_REPOSITORY/issues/comments/$(cat comment-id.txt)" --jq .body > comment.md
@@ -116,9 +139,9 @@ jobs:
           if [ "$status" -eq 0 ]; then
             python3 tools/scripts/scan_images.py set-acks comment.md acks.json
             if [ -s comment-id.txt ]; then
-              gh api --method PATCH "repos/$GITHUB_REPOSITORY/issues/comments/$(cat comment-id.txt)" -F body=@comment.md >/dev/null
+              post --method PATCH "repos/$GITHUB_REPOSITORY/issues/comments/$(cat comment-id.txt)" -F body=@comment.md
             else
-              gh api --method POST "repos/$GITHUB_REPOSITORY/issues/$PR/comments" -F body=@comment.md >/dev/null
+              post --method POST "repos/$GITHUB_REPOSITORY/issues/$PR/comments" -F body=@comment.md
             fi
             echo "rerun=true" >> "$GITHUB_OUTPUT"
           elif [ "$status" -ne 3 ]; then
@@ -224,4 +247,10 @@ jobs:
 
       - name: Reply on the PR
         if: always() && hashFiles('reply.md') != ''
-        run: gh pr comment "$PR" --repo "$GITHUB_REPOSITORY" --body-file reply.md
+        env:
+          APP_TOKEN: ${{ steps.voice.outputs.token }}
+        run: |
+          if [ -n "$APP_TOKEN" ] && GH_TOKEN="$APP_TOKEN" gh pr comment "$PR" --repo "$GITHUB_REPOSITORY" --body-file reply.md; then
+            exit 0
+          fi
+          gh pr comment "$PR" --repo "$GITHUB_REPOSITORY" --body-file reply.md
