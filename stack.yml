@@ -485,7 +485,7 @@ services:
   # via a Dokploy Schedule, same DOCKER_CRON stay-alive pattern as above.
   # TODO: add a monitoring/heartbeat ping once the cache run completes.
   CRON_AAforecast_cache:
-    image: ghcr.io/svalbard-watch/swi-aromearctic-caching:0.2.1
+    image: ghcr.io/svalbard-watch/swi-aromearctic-caching:0.2.2
     cap_drop: [ALL]
     deploy:
       labels:
