@@ -1,8 +1,14 @@
 """Markdown body for the promotion PRs (staging -> pre-prod, and pre-prod -> main).
 
 Usage: promotion_summary.py [--production] <base-version.json> <head-version.json> [<baseline.json>]
+                            [--rollbacks <rollbacks.json> --prod-version <version.json>
+                             --prod-stack <stack.yml> --head-stack <stack.yml>]
 
 --production marks the pre-prod -> main PR, where /name and /add-ref are no longer available.
+--rollbacks (main's info/rollbacks.json) with production's version.json and stack.yml and the
+PR head's stack.yml adds a "Rolled back in production" warning: for each service that
+production still runs below the rolled-back version while this PR brings that version, or a
+newer one, back; and for a full deployment rollback until the next normal promotion.
 The text is written by polar-night-shift (scripts/polar_voice.py): plain facts, a short quote.
 
 Compares the component versions of main (base) with pre-prod (head) and prints a table, so
@@ -17,6 +23,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import polar_voice  # noqa: E402
+import rollback  # noqa: E402
 
 ROOT = Path(__file__).resolve().parent.parent
 _spec = importlib.util.spec_from_file_location("update_info", ROOT / "update-info.py")
@@ -39,7 +46,45 @@ def _tick(value):
     return f"`{value}`" if value else "-"
 
 
-def build_summary(base, head, baseline=None, production=False):
+def _cell(text):
+    return rollback.update_versions.neutralize_mentions(str(text)).replace("|", "\\|").replace("\n", " ")
+
+
+def warning_lines(rows, deployment=None):
+    lines = ["### ⚠ Rolled back in production", ""]
+    if deployment:
+        d = deployment["deployment"]
+        lines += [
+            f"The **full deployment** was rolled back from {d['from']} to {d['to']} in {deployment['release']} "
+            f"({deployment['date']}): {_cell(deployment['reason'])}",
+            "",
+            "This PR brings back a newer stack.yml, settings included. Check that the problem is fixed before merging.",
+            "",
+        ]
+    if not rows:
+        return lines
+    lines += [
+        "Production was rolled back for these services, and this PR brings the rolled-back version, "
+        "or a newer one, back. Check that the problem is fixed before merging.",
+        "",
+        "| Service | Image | This PR brings | Rolled back | Reason |",
+        "| --- | --- | --- | --- | --- |",
+    ]
+    for r in rows:
+        lines.append(
+            f"| `{r['service']}` | `{r['repository']}` | `{r['head']}` | "
+            f"`{r['from']}` -> {_tick(r['to'])} in {r['release']} ({r['date']}) | {_cell(r['reason'])} |"
+        )
+    lines.append("")
+    for r in rows:
+        hint = f"- To keep `{r['service']}` back: `/hold {r['image']} {r['prod']} <reason>`."
+        if r["shared"]:
+            hint += " `/hold` pins the image for every service, also " + ", ".join(f"`{s}`" for s in r["shared"]) + "."
+        lines.append(hint)
+    return lines + [""]
+
+
+def build_summary(base, head, baseline=None, production=False, warnings=None, deployment=None):
     old, new = _components(base), _components(head)
     rows = []
     for name in sorted(set(old) | set(new)):
@@ -64,6 +109,8 @@ def build_summary(base, head, baseline=None, production=False):
         f"`{base.get('release')}` today; this brings `{release}` ({head.get('release_date', 'no date')}).",
         "",
     ]
+    if warnings or deployment:
+        lines += warning_lines(warnings or [], deployment)
 
     if baseline is not None:
         deciding = [
@@ -141,15 +188,32 @@ def maintainer_help(production):
     return "\n".join(lines)
 
 
+VALUE_FLAGS = ("--rollbacks", "--prod-version", "--prod-stack", "--head-stack")
+
+
 def main(argv):
-    args = [a for a in argv[1:] if a != "--production"]
-    production = len(args) != len(argv) - 1
-    if len(args) not in (2, 3):
+    args, options, production = [], {}, False
+    rest = iter(argv[1:])
+    for arg in rest:
+        if arg == "--production":
+            production = True
+        elif arg in VALUE_FLAGS:
+            options[arg] = next(rest, None)
+        else:
+            args.append(arg)
+    if len(args) not in (2, 3) or None in options.values():
         print(__doc__, file=sys.stderr)
         return 2
-    base, head = (json.loads(Path(p).read_text()) for p in args[:2])
-    baseline = json.loads(Path(args[2]).read_text()) if len(args) == 3 else None
-    sys.stdout.write(build_summary(base, head, baseline, production))
+    base, head = (json.loads(Path(p).read_text(encoding="utf-8")) for p in args[:2])
+    baseline = json.loads(Path(args[2]).read_text(encoding="utf-8")) if len(args) == 3 else None
+    warnings = deployment = None
+    if len(options) == len(VALUE_FLAGS):
+        texts = {flag: Path(path).read_text(encoding="utf-8") for flag, path in options.items()}
+        events, prod, new = json.loads(texts["--rollbacks"]), texts["--prod-stack"], texts["--head-stack"]
+        warnings = rollback.rollback_warnings(events, prod, new, rollback.update_versions.load_config()["images"])
+        if new != prod:
+            deployment = rollback.active_deployment_rollback(events, json.loads(texts["--prod-version"])["release"])
+    sys.stdout.write(build_summary(base, head, baseline, production, warnings, deployment))
     return 0
 
 

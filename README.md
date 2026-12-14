@@ -56,11 +56,14 @@ docker stack ps swi
 ```
 
 **Try it**:
-- MapProxy: `https://mapserver.localhost/`
-- Met observations API: `https://api.localhost/public/health` (the bare `/public/` root
-  404s - neither this API nor Titiller define a root handler, only specific routes)
-- Titiller (tiles): `https://api.localhost/tiles/health`
-- Elevation API: `https://api.localhost/oeapi/v1/svalbard?locations=78.22,15.62`
+Everything is on one host, split by path:
+
+- App: `https://portal.localhost/`
+- MapProxy: `https://portal.localhost/mapserver/`
+- Met observations API: `https://portal.localhost/api/health` and `/api/docs`; the data is
+  under `/api/v3/`
+- Titiller (tiles): `https://portal.localhost/tiles/health`
+- Elevation API: `https://portal.localhost/oeapi/v1/svalbard?locations=78.22,15.62`
   (Open Topo Data; the Open-Elevation `.../oeapi/v1/lookup` path still works during the
   migration). The first start downloads and prepares the terrain model (before the server starts), about
   a minute for the 50 m model and a few minutes for the 20 m one
@@ -152,12 +155,63 @@ the difference.
 |---|---|---|
 | Replicas | defaults (3 / 3 / 3) | `SWI_MAPPROXY_REPLICAS=1`, `SWI_TITILER_REPLICAS=1` (metobs stays 3) |
 | Password | none (`SWI_AUTH_MIDDLEWARE` unset, no-op `swi-open`) | `SWI_AUTH_MIDDLEWARE=swi-gate` + `SWI_BASICAUTH_USERS` (HTTP basic auth on every public router) |
-| Frontend mode | **direct**: `NUXT_PUBLIC_ENDPOINTS_*` are absolute `https://api.…` / `https://mapserver.…` URLs, `NUXT_BACKEND_*` unset, `CORS_ALLOWED_ORIGINS` includes `https://<SWI_FRONTEND_HOST>` | **same-origin proxy**: `NUXT_PUBLIC_ENDPOINTS_*` relative, `NUXT_BACKEND_*` = internal service URLs (see `.env.example`) |
 
-Staging must use proxy mode: browsers don't send basic-auth credentials on cross-origin
-requests and CORS preflights never carry them, so a password on the API hosts would break
-the app in direct mode. In proxy mode the browser only talks to the frontend host, so one
-login covers everything (the API/mapserver hosts stay password-protected too).
+Both serve everything on `SWI_FRONTEND_HOST`, split by path (see the top of `stack.yml`), so
+one DNS record per environment is enough and one basic-auth login covers the whole app.
+
+### Tile caching
+
+Traefik sends `Cache-Control: public, max-age=60` on MapProxy's answers. Sea ice
+(`met_icechart`) and avalanche (`avalanche-forecast-0`, `-1`) tiles and legends are the
+exception: they go through the `mapproxy-revalidate` router, which leaves MapProxy's own
+headers in place. That needs a `swi-mapproxy` image that sends `Cache-Control: no-cache`
+and an `ETag` for them; an older one lets browsers keep them for 72 hours.
+
+### Rate limits
+
+Every public route is limited per visitor (an IPv4 address or an IPv6 /64), with 429 above the
+limit. The defaults are sized for about 60 students working behind one address:
+
+| Class | Routes | Requests/s | Burst | Concurrent | Variables (`..._AVG`, `..._BURST`) |
+|---|---|---|---|---|---|
+| tiles | `/mapserver/`, `/tiles/` | 300 | 6000 | 1000 (titiler) | `SWI_RATELIMIT_TILES`, `SWI_INFLIGHT_TILES` |
+| api | `/api/v3/`, `/oeapi/` | 60 | 600 | 200 | `SWI_RATELIMIT`, `SWI_INFLIGHT_API` |
+| app | the frontend | 200 | 6000 | - | `SWI_RATELIMIT_APP` |
+| umami | `/_umami/api/send` | 10 | 120 | - | `SWI_RATELIMIT_UMAMI` |
+
+**Institution networks.** Set `SWI_INSTITUTION_RULE` in Dokploy to a Traefik rule matching
+their ranges, to give them five times these limits:
+
+```sh
+SWI_INSTITUTION_RULE='ClientIP(`198.51.100.0/24`) || ClientIP(`203.0.113.0/24`)'
+```
+
+The ranges are not committed. Behind Cloudflare the rule can't match (Traefik sees Cloudflare's
+address), so the normal limits apply. After a release, watch the access log for 429s and tune.
+
+### Cloudflare and blocking
+
+Both are off by default, and are set in Dokploy's environment (then redeploy). The full
+procedure, with the Cloudflare settings to prepare in advance, is the traffic escalation
+runbook (`docs/runbooks/traffic-escalation.md` in `swi-maintenance`).
+
+**Cloudflare (temporary use only).** To switch it on: set the DNS records to *Proxied*, wait
+5 minutes, then set `SWI_EDGE=cloudflare`. Every public router of this stack then refuses
+(403) requests that do not come from Cloudflare, and the rate limits count the visitor
+address from `Cf-Connecting-Ip`. To switch it off, in reverse: remove `SWI_EDGE`, then set
+the records back to *DNS only*. HTTPS is unchanged: set Cloudflare's SSL mode to
+*Full (strict)*, which accepts the Let's Encrypt certificates.
+
+**Deny-list.** `SWI_DENY_RULE` is a
+[Traefik rule](https://doc.traefik.io/traefik/reference/routing-configuration/http/routing/rules-and-priority/);
+requests it matches get a 403, on every host behind this Traefik:
+
+```sh
+SWI_DENY_RULE='ClientIP(`203.0.113.0/24`) || HeaderRegexp(`User-Agent`, `(?i)badbot`)'
+```
+
+`ClientIP` sees the address that connects to Traefik, so behind Cloudflare use
+``Header(`Cf-Connecting-Ip`, `203.0.113.7`)`` or block in Cloudflare.
 
 ### Titiler cache
 
@@ -305,6 +359,54 @@ change to it only takes effect once it is on `main`.
 `<image>` is the short name the gate shows (`redis`, `swi-titiller`), checked against the PR
 head's `stack.yml`. The commands that change files push as the `polar-night-shift` App, so the
 PR checks run again. On `pre-prod` the App must be in the Pre-prod ruleset's bypass list.
+
+## Rollback of production
+
+Takes production back without waiting for a staging cycle. Three scopes:
+
+| Scope | `service` | `version` | `also` |
+|---|---|---|---|
+| one service | the service | its tag | empty |
+| several services | the first one | its tag | the others: `redis, frontend=2.12.0` |
+| full deployment | `full deployment` | a release, `X.Y.Z` | empty |
+
+- **Services** go back to an older image tag; nothing else changes. Another service that uses
+  the same image keeps its tag. Without a tag, a service takes the newest older tag it ran in
+  a past `release/*`. Several services are all or nothing: one refused service refuses them all.
+- **The full deployment** restores the whole `stack.yml` of a past release, image tags and
+  settings together. Without a release, it takes the newest older one that differs from
+  production and that production was not already rolled back from. It does **not** roll back
+  the environment variables in Dokploy or the data in the volumes: the PR lists the variables
+  the older stack needs and the current one does not use.
+
+It needs the 3.0.0 layout (`stack.yml`) on `main` **and** in the release to go back to. The
+2.0.9 `compose.yml` cannot be restored this way: point Dokploy at `release/2.0.9` by hand.
+
+1. **Actions → Roll back production** (`rollback-component.yml`): fill in the scope and the
+   reason. `dry_run` is on by default: it checks the tags (they must exist in the registry)
+   and shows the change in the job summary. Run it again with `dry_run` off to push the
+   `rollback/*` branch and open the PR to `main` (label `rollback`), as `polar-night-shift`.
+   Only one rollback PR can be open at a time, because each takes the next release number.
+2. **The PR is a fast lane.** The smoke test, `run-script` and the Image security gate run as
+   usual. An older image may carry known CVEs: use `/ignore` if the rollback is still the
+   safer choice. It does not wait for an open `staging/*` PR. **One approval from a
+   maintainer** is enough: `rollback-merge.yml` merges it as the App once the required checks
+   are green. This needs the App in the Main ruleset's bypass list (`pull_request` mode).
+3. **The merge releases `X.Y.(Z+1)`** (`release-flow.yml`). The notes come from
+   `info/rollbacks.json`, which records every rollback (release, date, reason, actor, the
+   services with their tags, and the releases of a full rollback). Then:
+   - `pre-prod` is fast-forwarded to `main` if it holds nothing newer. Otherwise it keeps its
+     content and `main` becomes an ancestor (`git merge -s ours`).
+   - The open `staging/*` branch is renamed to `staging/X.Y.(Z+2)` (its PRs follow), its
+     baseline starts at the rollback release, and it gets `info/rollbacks.json`.
+4. **The rolled-back version stays in staging.** While production runs below it, every
+   promotion PR that brings it (or a newer tag) back shows a **⚠ Rolled back in production**
+   section. Keep it back with `/hold <image> <tag> <reason>` on the staging PR, or ship it
+   once the problem is fixed. After a full rollback the section stays until the next normal
+   promotion, because settings may be the cause as well as tags.
+
+The logic lives in `scripts/rollback.py` (`prepare`, `notes`, `realign`, `merge-check`),
+with tests in `tests/test_rollback.py`.
 
 ## Per-service repos
 

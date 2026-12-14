@@ -85,6 +85,15 @@ jobs:
             if git show "origin/$branch:info/.release-baseline.json" > "$tmp/baseline.json" 2>/dev/null; then
               args+=("$tmp/baseline.json")
             fi
+            # "Rolled back in production" warning: main's rollbacks and stack against the
+            # branch's stack. Main on the 2.0.9 layout has neither file: no warning.
+            if git show "origin/main:info/rollbacks.json" > "$tmp/rollbacks.json" 2>/dev/null &&
+               git show "origin/main:stack.yml" > "$tmp/prod-stack.yml" 2>/dev/null &&
+               git show "origin/main:info/version.json" > "$tmp/prod-version.json" 2>/dev/null &&
+               git show "origin/$branch:stack.yml" > "$tmp/head-stack.yml" 2>/dev/null; then
+              args+=(--rollbacks "$tmp/rollbacks.json" --prod-version "$tmp/prod-version.json"
+                     --prod-stack "$tmp/prod-stack.yml" --head-stack "$tmp/head-stack.yml")
+            fi
             if [ -f scripts/promotion_summary.py ] && summary=$(python3 scripts/promotion_summary.py "${args[@]}"); then
               printf "Promotes \`%s\` to pre-prod, which deploys it to staging. Merge when ready.\n\n%s\n" "$branch" "$summary"
             else
