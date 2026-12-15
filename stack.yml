@@ -239,7 +239,7 @@ services:
     # merged. Once it merges and a new image is released, switch this healthcheck to
     # /ready so Swarm's start-first rolling update actually gates on real readiness
     # instead of bare liveness.
-    image: ghcr.io/svalbard-watch/swi-metobs-backend:3.6.3
+    image: ghcr.io/svalbard-watch/swi-metobs-backend:3.6.4
     cap_drop: [ALL]
     read_only: true
     volumes:
@@ -315,7 +315,7 @@ services:
       - internal
 
   met-tilling-api:
-    image: ghcr.io/svalbard-watch/swi-titiller:0.1.6
+    image: ghcr.io/svalbard-watch/swi-titiller:0.1.7
     cap_drop: [ALL]
     read_only: true
     volumes:
@@ -464,7 +464,7 @@ services:
   # TODO: add a monitoring/heartbeat ping once the cache run completes, matching the
   # SWI_SEAICE_MONITORING_ENDPOINT / SWI_AVALANCHE_MONITORING_ENDPOINT pattern above.
   CRON_metobs_cache:
-    image: ghcr.io/svalbard-watch/swi-metobs-caching:0.3.2
+    image: ghcr.io/svalbard-watch/swi-metobs-caching:0.3.3
     cap_drop: [ALL]
     deploy:
       labels:
