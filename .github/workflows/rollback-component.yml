@@ -1,0 +1,178 @@
+name: Roll back production
+
+# Opens a PR to main that takes production back (see scripts/rollback.py):
+# - one service, or several (`also`), to an older image tag. Another service on the same
+#   image keeps its tag;
+# - or the full deployment: the whole stack.yml of a past release, tags and settings.
+# Merging it releases the next patch straight from main, without a staging cycle
+# (release-flow.yml), and rollback-merge.yml merges it after one maintainer approval and
+# green checks. One rollback PR at a time: each takes the next release number, so two open
+# ones would conflict. Put the services in one run instead.
+#
+# dry_run (the default) checks the rollback and shows the change in the job summary, but
+# pushes nothing. Needs main on the 3.0.0 layout (stack.yml): on the 2.0.9 compose.yml the
+# script refuses.
+#
+# The service list below must match stack.yml's services: tests/test_rollback_workflow.py
+# fails when they drift apart.
+
+on:
+  workflow_dispatch:
+    inputs:
+      service:
+        description: "Service to roll back, or the full deployment"
+        type: choice
+        required: true
+        options:
+          - full deployment
+          - redis
+          - mapproxy-server
+          - CRON_seaice_cache
+          - CRON_avalanche_cache
+          - met-public-api
+          - met-tilling-api
+          - titiler-cache
+          - CRON_metobs_cache
+          - CRON_AAforecast_cache
+          - elevation_api
+          - frontend
+      version:
+        description: "Service: the tag; full deployment: the release X.Y.Z (empty: the last older one)"
+        type: string
+        required: false
+        default: ""
+      also:
+        description: "More services in the same rollback, e.g. redis, frontend=2.12.0 (no tag: the last older one)"
+        type: string
+        required: false
+        default: ""
+      reason:
+        description: "Why (goes into the PR, the release notes and info/rollbacks.json)"
+        type: string
+        required: true
+      dry_run:
+        description: "Only check and show the change, push nothing"
+        type: boolean
+        default: true
+
+concurrency:
+  group: rollback
+  cancel-in-progress: false
+
+jobs:
+  rollback:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read     # the branch and the PR use the App token
+      packages: read     # list the tags of private ghcr.io images
+      pull-requests: read
+    steps:
+      - name: App token (its push and PR start the checks without an approval)
+        if: ${{ !inputs.dry_run }}
+        id: app
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          client-id: ${{ vars.SWI_APP_CLIENT_ID }}
+          private-key: ${{ secrets.SWI_APP_PRIVATE_KEY }}
+          repositories: ${{ github.event.repository.name }}
+          permission-contents: write
+          permission-pull-requests: write
+          permission-issues: write
+
+      - name: Checkout main  # zizmor: ignore[artipacked] credentials needed: pushes the rollback branch as the App (git push); not kept on a dry run
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: main
+          fetch-depth: 0
+          persist-credentials: ${{ !inputs.dry_run }}
+          token: ${{ steps.app.outputs.token || github.token }}
+
+      - name: Set up Python
+        uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7
+        with:
+          python-version: "3.13"
+
+      - name: PIP Install
+        run: pip install pyyaml
+
+      - name: Refuse a second open rollback PR
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          open=$(gh pr list --repo "$GITHUB_REPOSITORY" --state open --limit 200 --json number,headRefName \
+            | jq -r '[.[] | select(.headRefName | startswith("rollback/")) | "#\(.number)"] | join(", ")')
+          if [ -n "$open" ]; then
+            echo "::error::A rollback PR is already open ($open). Merge or close it first; several services can go in one rollback."
+            exit 1
+          fi
+
+      - name: Collect the stack of every past release
+        run: |
+          mkdir -p "$RUNNER_TEMP/releases"
+          git for-each-ref --format='%(refname:lstrip=3)' refs/remotes/origin/release/ | while read -r name; do
+            git show "origin/release/$name:stack.yml" > "$RUNNER_TEMP/releases/$name.yml" 2>/dev/null \
+              || rm -f "$RUNNER_TEMP/releases/$name.yml"
+          done
+          echo "Release stacks found: $(find "$RUNNER_TEMP/releases" -name "*.yml" | wc -l)"
+
+      - name: Prepare the rollback
+        id: prepare
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}  # ghcr.io tags of private packages
+          SERVICE: ${{ inputs.service }}
+          VERSION: ${{ inputs.version }}
+          ALSO: ${{ inputs.also }}
+          REASON: ${{ inputs.reason }}
+          ACTOR: ${{ github.actor }}
+          DRY_RUN: ${{ inputs.dry_run }}
+        run: |
+          args=(prepare --service "$SERVICE" --version "$VERSION" --also "$ALSO" --reason "$REASON" --actor "$ACTOR"
+                --releases-dir "$RUNNER_TEMP/releases" --body-file "$RUNNER_TEMP/pr-body.md"
+                --github-output "$GITHUB_OUTPUT")
+          if [ "$DRY_RUN" = "true" ]; then args+=(--dry-run); fi
+          status=0
+          python scripts/rollback.py "${args[@]}" > "$RUNNER_TEMP/prepare.log" || status=$?
+          cat "$RUNNER_TEMP/prepare.log"
+          {
+            if [ "$status" -eq 3 ]; then
+              echo "### Rollback refused"
+            elif [ "$DRY_RUN" = "true" ]; then
+              echo "### Rollback dry run: nothing pushed"
+            else
+              echo "### Rollback prepared"
+            fi
+            echo
+            echo '````'
+            cat "$RUNNER_TEMP/prepare.log"
+            echo '````'
+          } >> "$GITHUB_STEP_SUMMARY"
+          if [ "$status" -eq 3 ]; then
+            echo "::error::$(head -n 1 "$RUNNER_TEMP/prepare.log")"
+          fi
+          exit "$status"
+
+      - name: Push the branch and open the PR
+        if: ${{ !inputs.dry_run }}
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+          APP_SLUG: ${{ steps.app.outputs.app-slug }}
+          BRANCH: ${{ steps.prepare.outputs.branch }}
+          TITLE: ${{ steps.prepare.outputs.title }}
+          REASON: ${{ inputs.reason }}
+        run: |
+          if git ls-remote --exit-code --heads origin "$BRANCH" >/dev/null; then
+            echo "::error::Branch $BRANCH already exists without an open PR. Delete it, then run this again."
+            exit 1
+          fi
+          id=$(gh api "users/${APP_SLUG}%5Bbot%5D" --jq .id)
+          git config user.name "${APP_SLUG}[bot]"
+          git config user.email "${id}+${APP_SLUG}[bot]@users.noreply.github.com"
+          git checkout -b "$BRANCH"
+          git add stack.yml info/version.json info/rollbacks.json
+          git commit -m "$TITLE" -m "$REASON"
+          git push origin "HEAD:refs/heads/$BRANCH"
+          gh label create rollback --color D93F0B --force \
+            --description "Rolls production back (rollback-component.yml)"
+          url=$(gh pr create --base main --head "$BRANCH" --title "$TITLE" \
+            --body-file "$RUNNER_TEMP/pr-body.md" --label rollback)
+          echo "Opened $url" | tee -a "$GITHUB_STEP_SUMMARY"

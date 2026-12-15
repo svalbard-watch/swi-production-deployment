@@ -1,7 +1,7 @@
 """Find newer image tags for every image pinned in the compose files and apply them.
 
 Replaces Renovate for this repo (see .github/workflows/update-versions.yml):
-- images under ghcr.io/unis-svalbard-weather-information/ are "internal" - the
+- images under ghcr.io/svalbard-watch/ are "internal" - the
   workflow commits their bumps straight onto the active staging/X.Y.Z branch;
 - everything else (redis, traefik, ...) is "external" - the workflow opens one PR per
   image with the upstream release notes, and never commits those directly.
@@ -12,6 +12,7 @@ swi-metobs-backend 3.0.5 and swi-mapcache-seaice 0.0.14) must never be picked.
 """
 
 import argparse
+import base64
 import glob
 import json
 import os
@@ -24,14 +25,22 @@ import urllib.request
 import yaml
 
 CONFIG_PATH = ".github/version-updater.yml"
-ORG_PREFIX = "ghcr.io/unis-svalbard-weather-information/"
-ORG_URL = "https://github.com/UNIS-Svalbard-Weather-Information"
+# Images pinned with /hold on a promotion PR (scripts/pr_commands.py): {repository: {"tag",
+# "reason", "by", "since"}}. Kept apart from CONFIG_PATH so the bot never rewrites its comments.
+HOLDS_PATH = ".github/image-holds.json"
+ORG_PREFIX = "ghcr.io/svalbard-watch/"
+ORG_URL = "https://github.com/svalbard-watch"
 USER_AGENT = "swi-version-updater"
 MAX_NOTES_RELEASES = 15
 MAX_NOTES_BODY = 2000
 MAX_NOTES_TOTAL = 60000
 
 TAG_RE = re.compile(r"^(?P<prefix>\D*)(?P<num>\d+(?:\.\d+)*)(?P<suffix>.*)$")
+
+# Matches @username or @org/team when not preceded by word/email/backtick characters
+MENTION_RE = re.compile(
+    r"(?<![A-Za-z0-9_`./-])@([A-Za-z0-9](?:[A-Za-z0-9-]{0,38}))(?:/([A-Za-z0-9._-]+))?"
+)
 
 
 # --------------------------------------------------------------------------- tags
@@ -95,6 +104,21 @@ def pick_latest(current, tags, pattern=None):
     return best
 
 
+def update_type(old, new, pattern=None):
+    """'major', 'minor' or 'patch': where the first differing numeric part is.
+
+    '7.4-alpine' -> '8.10-alpine' is major, 'v3.7' -> 'v3.8' minor, '3.0.6' -> '3.0.7'
+    patch. A fourth part, or the same version on a new tag (a rebuild), is a patch. A
+    tag that isn't a recognisable version counts as major: it gets the most care."""
+    a, b = tag_version(old, pattern), tag_version(new, pattern)
+    if a is None or b is None:
+        return "major"
+    for index, (x, y) in enumerate(zip(a, b)):
+        if x != y:
+            return ("major", "minor")[index] if index < 2 else "patch"
+    return "patch"
+
+
 # ------------------------------------------------------------------------- images
 
 
@@ -119,9 +143,10 @@ def split_image(image):
 
 
 def find_images():
-    """Every (compose file, image) pair, using the same glob as update-info.py."""
+    """Every (compose or stack file, image) pair, using the same globs as update-info.py."""
     found = []
-    for compose_file in sorted(glob.glob("**/[cd]ompose*.yml", recursive=True)):
+    files = glob.glob("**/[cd]ompose*.yml", recursive=True) + glob.glob("**/stack*.yml", recursive=True)
+    for compose_file in sorted(files):
         with open(compose_file, encoding="utf-8") as f:
             try:
                 data = yaml.safe_load(f)
@@ -149,10 +174,16 @@ def _get(url, headers=None):
 
 
 def _bearer_token(www_authenticate):
-    """Anonymous pull token from a 'Bearer realm=...,service=...,scope=...' challenge."""
+    """Pull token from a 'Bearer realm=...,service=...,scope=...' challenge. Anonymous
+    unless GITHUB_TOKEN is set: ghcr.io only lists the tags of a private package for an
+    authenticated token whose repo was granted access to that package."""
     params = dict(re.findall(r'(\w+)="([^"]*)"', www_authenticate))
     query = {k: params[k] for k in ("service", "scope") if k in params}
-    data, _ = _get(f"{params['realm']}?{urllib.parse.urlencode(query)}")
+    headers = {}
+    if os.environ.get("GITHUB_TOKEN") and urllib.parse.urlparse(params["realm"]).hostname == "ghcr.io":
+        basic = base64.b64encode(f"github-actions:{os.environ['GITHUB_TOKEN']}".encode()).decode()
+        headers["Authorization"] = f"Basic {basic}"
+    data, _ = _get(f"{params['realm']}?{urllib.parse.urlencode(query)}", headers)
     return data.get("token") or data.get("access_token")
 
 
@@ -210,9 +241,31 @@ def releases_between(releases, old_version, new_version):
     return [r for _, r in picked]
 
 
+def neutralize_mentions(text: str, mode: str = "code") -> str:
+    """Prevent GitHub from pinging/notifying @users or @orgs/teams in Markdown text."""
+    if not text:
+        return text
+
+    def _replace(match: re.Match) -> str:
+        user = match.group(1)
+        team = match.group(2)
+        handle = f"@{user}/{team}" if team else f"@{user}"
+        if mode == "zwsp":
+            return f"@\u200b{user}/{team}" if team else f"@\u200b{user}"
+        if mode == "plain":
+            return f"{user}/{team}" if team else user
+        # Default "code": prevents GitHub notifications and keeps formatting clean
+        return f"`{handle}`"
+
+    return MENTION_RE.sub(_replace, text)
+
+
 def render_notes(change, config):
     """Markdown 'What changed' block for one change (PR body / commit summary)."""
+    neutralize_mode = config.get("mention_neutralize_mode", "code")
     lines = [f"### `{change['name']}` `{change['old']}` → `{change['new']}`", ""]
+    if change.get("update_type"):
+        lines += [f"Update type: **{change['update_type']}**", ""]
     if change["kind"] == "internal":
         lines.append(f"Release notes: {change['notes_url']}")
         return "\n".join(lines)
@@ -238,9 +291,15 @@ def render_notes(change, config):
 
     lines.append(f"Upstream releases from https://github.com/{repo}/releases:")
     for release in releases[:MAX_NOTES_RELEASES]:
-        body = (release.get("body") or "").strip()
+        body = neutralize_mentions((release.get("body") or "").strip(), neutralize_mode)
         if len(body) > MAX_NOTES_BODY:
-            body = body[:MAX_NOTES_BODY].rstrip() + "\n\n_… truncated, see the release page._"
+            truncated = body[:MAX_NOTES_BODY].rstrip()
+            tail_match = re.search(
+                r"(?is)(?:^|\n)#+\s*(?:contributors|thanks|authors|acknowledgements?)\b.*",
+                body[MAX_NOTES_BODY:],
+            )
+            tail = f"\n\n{neutralize_mentions(tail_match.group(0).strip(), neutralize_mode)}" if tail_match else ""
+            body = f"{truncated}\n\n_… truncated, see the release page._{tail}"
         lines += [
             "",
             f"<details><summary><b>{release['tag_name']}</b> ({release.get('published_at', '')[:10]})</summary>",
@@ -253,7 +312,7 @@ def render_notes(change, config):
         ]
     if len(releases) > MAX_NOTES_RELEASES:
         rest = ", ".join(f"[{r['tag_name']}]({r['html_url']})" for r in releases[MAX_NOTES_RELEASES:])
-        lines += ["", f"Older releases in this range: {rest}"]
+        lines += ["", f"Older releases in this range: {neutralize_mentions(rest, neutralize_mode)}"]
     return "\n".join(lines)
 
 
@@ -285,12 +344,20 @@ def apply_change(change):
 # --------------------------------------------------------------------------- main
 
 
+def load_holds():
+    if not os.path.exists(HOLDS_PATH):
+        return {}
+    with open(HOLDS_PATH, encoding="utf-8") as f:
+        return json.load(f) or {}
+
+
 def load_config():
+    holds = load_holds()
     if not os.path.exists(CONFIG_PATH):
-        return {"ignore": [], "images": {}}
+        return {"ignore": [], "images": {}, "holds": holds}
     with open(CONFIG_PATH, encoding="utf-8") as f:
         data = yaml.safe_load(f) or {}
-    return {"ignore": data.get("ignore") or [], "images": data.get("images") or {}}
+    return {"ignore": data.get("ignore") or [], "images": data.get("images") or {}, "holds": holds}
 
 
 def warn(message):
@@ -315,6 +382,10 @@ def check(images, config, only=None, image_filter=None):
         if name in config["ignore"]:
             rows.append((compose_file, name, tag, "ignored (config)"))
             continue
+        held = config.get("holds", {}).get(name)
+        if held:
+            rows.append((compose_file, name, tag, f"held at {held['tag']} by @{held['by']}: {held['reason']}"))
+            continue
 
         image_config = config["images"].get(name) or {}
         try:
@@ -337,6 +408,7 @@ def check(images, config, only=None, image_filter=None):
             continue
 
         repo_name = name.rsplit("/", 1)[-1]
+        kind_of_update = update_type(tag, new, pattern)
         changes.append({
             "file": compose_file,
             "name": name,
@@ -344,9 +416,10 @@ def check(images, config, only=None, image_filter=None):
             "old": tag,
             "new": new,
             "kind": kind,
+            "update_type": kind_of_update,
             "notes_url": f"{ORG_URL}/{repo_name}/releases/tag/{new}" if kind == "internal" else None,
         })
-        rows.append((compose_file, name, tag, f"→ {new} ({'commit' if kind == 'internal' else 'PR'})"))
+        rows.append((compose_file, name, tag, f"→ {new} ({kind_of_update}, {'commit' if kind == 'internal' else 'PR'})"))
     return changes, rows
 
 
@@ -358,7 +431,11 @@ def write_summary(rows, dry_run):
         f.write(f"## Component versions{' (dry run)' if dry_run else ''}\n\n")
         f.write("| File | Image | Current | Result |\n|---|---|---|---|\n")
         for compose_file, name, tag, result in rows:
-            f.write(f"| `{compose_file}` | `{name}` | `{tag}` | {result} |\n")
+            safe_file = neutralize_mentions(compose_file, "zwsp")
+            safe_name = neutralize_mentions(name, "zwsp")
+            safe_tag = neutralize_mentions(tag, "zwsp")
+            safe_result = neutralize_mentions(result, "zwsp")
+            f.write(f"| `{safe_file}` | `{safe_name}` | `{safe_tag}` | {safe_result} |\n")
 
 
 def main(argv=None):
