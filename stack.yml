@@ -501,7 +501,7 @@ services:
   # ── elevation-service ───────────────────────────────────────────────────
 
   elevation_api:
-    image: ghcr.io/svalbard-watch/swi-elevationapi:1.0.4
+    image: ghcr.io/svalbard-watch/swi-elevationapi:1.0.5
     # nginx+uwsgi+supervisor: the master starts as root to drop to an unprivileged
     # user, so keep only those capabilities (port 5000 is unprivileged, so no
     # NET_BIND_SERVICE). read_only is intentionally NOT set: the upstream Open Topo
