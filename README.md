@@ -266,9 +266,9 @@ The backend's own README lists every variable and how it stays within GitHub's r
    `info/version.json`'s `release` field is kept continuously up to date during the cycle —
    its value is derived automatically from the highest-severity version bump seen across
    the services that actually changed (see `update-info.py`), not incremented by hand. A
-   collaborator with write access can also mark the cycle as a pre-release line by
-   commenting `/alpha` or `/beta` (`/stable` to clear it) on this branch's promotion PR —
-   see `.github/workflows/set-prerelease-type.yml`.
+   maintainer can also mark the cycle as a pre-release line by commenting `/alpha` or
+   `/beta` (`/stable` to clear it) on this branch's promotion PR into `pre-prod` — see
+   [PR commands](#pr-commands).
 2. Merging the staging branch into **`pre-prod`** (a PR opened and kept up to date
    automatically - `ensure-preprod-pr.yml`): mints a GitHub pre-release at that version
    (`X.Y.Z-rc1`, or `X.Y.Z-alphaN-rc1` if marked alpha/beta), and Dokploy auto-deploys
@@ -280,7 +280,8 @@ The backend's own README lists every variable and how it stays within GitHub's r
    mergeable — a broken stack can't reach production. It also blocks the merge outright if
    a staging fix is still mid-promotion, so production can't ship ahead of it. Merging it
    mints the real GitHub Release (`X.Y.Z`, or `X.Y.Z-alphaN` marked as a pre-release if the
-   cycle was tagged alpha/beta), creates a `release/X.Y.Z` branch as a pure historical
+   cycle was tagged alpha/beta; the qualifier is chosen on the staging PR, it cannot be
+   changed on this one), creates a `release/X.Y.Z` branch as a pure historical
    marker (never touched again after creation), syncs `pre-prod` to match what just shipped,
    and cuts the next `staging/X.Y.Z+1` cycle - all with no manual steps beyond the two
    promotion-PR merges.
@@ -368,6 +369,8 @@ change to it only takes effect once it is on `main`.
 |---|---|---|
 | `/ignore <image> <CVE-id\|all> <reason> [until YYYY-MM-DD]` | any promotion PR | acknowledges image-gate findings on this PR (default 14 days, at most 90) and re-runs the gate |
 | `/name <release name>` | `staging/*` → `pre-prod` | sets `release_name` in `info/version.json` |
+| `/alpha`, `/beta` | `staging/*` → `pre-prod` | marks the cycle as a pre-release: sets `prerelease_type` in `info/version.json` to `alphaN` or `betaN`, N being the next number not yet used by a release of this version. The tags become `X.Y.Z-alphaN-rc1` at pre-prod and `X.Y.Z-alphaN` (a GitHub pre-release) in production |
+| `/stable` | `staging/*` → `pre-prod` | clears it: the cycle ships as a plain `X.Y.Z` |
 | `/add-ref` + a BibTeX block | `staging/*` → `pre-prod` | adds the reference to `info/references.json` |
 | `/hold <image> <tag> <reason>` | `staging/*` → `pre-prod`, `pre-prod` → `main` | pins the image at that tag in `stack.yml` and records the hold: the updater skips it |
 | `/unhold <image>` | the same | removes the hold; the next updater run moves the image forward |
