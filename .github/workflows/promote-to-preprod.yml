@@ -35,7 +35,7 @@ jobs:
 
       - name: Read release version
         # Composes in the alpha/beta qualifier if one was set via a /alpha or /beta PR
-        # comment (see set-prerelease-type.yml) - info/version.json.release itself
+        # comment (see pr-commands.yml) - info/version.json.release itself
         # always stays pure X.Y.Z semver, so this is the one place that turns it into
         # the actual display/tag version everything downstream uses.
         id: version
