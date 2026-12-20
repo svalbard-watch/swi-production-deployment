@@ -17,6 +17,7 @@ ROUTERS = {
     "metobs": ("api", True, True),
     "oeapi": ("api", True, True),
     "frontend": ("app", False, True),
+    "frontend-esri": ("esri", False, True),
     "frontend-umami": ("umami", False, False),
 }
 

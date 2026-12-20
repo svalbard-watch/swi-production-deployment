@@ -178,6 +178,7 @@ limit. The defaults are sized for about 60 students working behind one address:
 | api | `/api/v3/`, `/oeapi/` | 60 | 600 | 200 | `SWI_RATELIMIT`, `SWI_INFLIGHT_API` |
 | app | the frontend | 200 | 6000 | - | `SWI_RATELIMIT_APP` |
 | umami | `/_umami/api/send` | 10 | 120 | - | `SWI_RATELIMIT_UMAMI` |
+| esri | `/esri/` (World Imagery tiles) | 20 | 400 | - | `SWI_RATELIMIT_ESRI` |
 
 **Institution networks.** Set `SWI_INSTITUTION_RULE` in Dokploy to a Traefik rule matching
 their ranges, to give them five times these limits:
@@ -221,6 +222,21 @@ copies are served on errors or while refreshing, `/health` is never cached, and 
 response carries `X-Cache-Status: HIT|MISS|BYPASS|STALE`). The cache is shared by the
 public `/tiles/` route and the staging frontend proxy, lives in the `titiler-cache`
 volume (max 2 GB), and CORS is still added by Traefik after it.
+
+### Esri World Imagery cache
+
+The frontend serves the World Imagery base layer at `/esri/`, and checks every tile request:
+it must come from the app's own page, carry a valid short-lived token, and stay within the
+world below zoom 7 or the Svalbard area above it (up to zoom 17). It then asks the internal
+`esri-cache` service (nginx), which adds the API key (`SWI_ESRI_API_KEY`, see `API_KEYS.md`)
+and fetches the tile from Esri. `esri-cache` has no Traefik route, sends Esri none of the
+visitor's headers, and keeps the key out of its logs: its access log has one line per request
+with `cache=HIT|MISS`, and its error log only shows critical errors.
+
+Imagery tiles are kept for 1 hour (Esri allows a day) in the `esri-cache` volume (max 2 GB).
+Esri's answers that are not images, such as errors and missing tiles, are never cached.
+Sharing cached tiles between visitors is a decision recorded in the Esri compliance issue in
+`swi-maintenance`; to stop it, remove the `proxy_cache` lines from `esri-cache` and redeploy.
 
 Two repos feed config into running containers at boot rather than build time —
 `swi-mapproxy-configuration` (mapproxy.yaml) and `swi-metobs-station-configuration`

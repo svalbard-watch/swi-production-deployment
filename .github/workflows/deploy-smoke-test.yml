@@ -93,6 +93,8 @@ jobs:
           SWI_AVALANCHE_MONITORING_ENDPOINT=http://127.0.0.1
           SWI_METOBS_HOLFUY_API_KEY=smoke-test-key
           SWI_METOBS_FROST_API_KEY=smoke-test-key
+          SWI_ESRI_API_KEY=smoke-test-key
+          SWI_ESRI_TOKEN_SECRET=smoke-test-secret
           EOF
 
       - name: Lint the stack file and run the unit tests
@@ -164,7 +166,7 @@ jobs:
         run: |
           timeout=300
           elapsed=0
-          services="mapproxy-server met-public-api met-tilling-api titiler-cache elevation_api frontend"
+          services="mapproxy-server met-public-api met-tilling-api titiler-cache esri-cache elevation_api frontend"
           while true; do
             unhealthy=""
             for s in $services; do
