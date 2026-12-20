@@ -32,6 +32,7 @@ on:
           - met-public-api
           - met-tilling-api
           - titiler-cache
+          - esri-cache
           - CRON_metobs_cache
           - CRON_AAforecast_cache
           - elevation_api
