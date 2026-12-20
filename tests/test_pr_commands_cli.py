@@ -114,6 +114,29 @@ def test_cli_name(cli, tmp_path, capsys):
     assert capsys.readouterr().out == "Release name set to **Polar Night** (was 'Old').\n"
 
 
+@pytest.mark.parametrize("command", ["/alpha", "/beta", "/stable"])
+def test_cli_parse_knows_the_prerelease_commands(cli, capsys, command):
+    assert cli(f"Looks good\n{command}\nthanks", "parse") == 0
+    assert json.loads(capsys.readouterr().out) == {"command": command}
+
+
+def test_cli_prerelease(cli, tmp_path, capsys):
+    (tmp_path / "tags.txt").write_text("3.0.0-alpha1\n3.0.0-alpha1-rc1\n")
+    assert cli("/alpha", "prerelease", tmp_path / "version.json", tmp_path / "tags.txt") == 0
+    assert capsys.readouterr().out == "Set to `3.0.0-alpha2`.\n"
+    assert json.loads((tmp_path / "version.json").read_text())["prerelease_type"] == "alpha2"
+    assert cli("/stable", "prerelease", tmp_path / "version.json", tmp_path / "tags.txt") == 0
+    assert capsys.readouterr().out == "Cleared - this cycle will ship as a stable release.\n"
+    assert json.loads((tmp_path / "version.json").read_text())["prerelease_type"] is None
+
+
+def test_cli_prerelease_with_trailing_text_is_a_command_error(cli, tmp_path, capsys):
+    (tmp_path / "tags.txt").write_text("")
+    assert cli("/beta soon", "prerelease", tmp_path / "version.json", tmp_path / "tags.txt") == 3
+    assert capsys.readouterr().out == "Usage: `/beta`, without anything after it.\n"
+    assert "prerelease_type" not in (tmp_path / "version.json").read_text()
+
+
 @pytest.mark.parametrize(
     "body",
     [
