@@ -750,10 +750,14 @@ services:
         - "traefik.http.middlewares.swi-gate.basicauth.removeheader=true"
         - "traefik.http.middlewares.swi-open.headers.customrequestheaders.X-Swi-Gate=open"
 
-        # Security headers shared by all public routers. HSTS is toggleable: SWI_HSTS_SECONDS=0
-        # omits the STS header (Traefik's behaviour), e.g. local dev with the self-signed
-        # *.localhost cert. No includeSubDomains/preload (shared host, many subdomains).
-        - "traefik.http.middlewares.swi-sechdrs.headers.stsseconds=${SWI_HSTS_SECONDS:-300}"
+        # Security headers shared by all public routers. HSTS defaults to six months;
+        # SWI_HSTS_SECONDS=0 omits the STS header (Traefik's behaviour), e.g. local dev with the
+        # self-signed *.localhost cert. includeSubDomains and preload are off by default: they
+        # bind every subdomain of the host to HTTPS, and the preload list needs at least a year
+        # (31536000) plus a submission that takes months to undo (README "HSTS").
+        - "traefik.http.middlewares.swi-sechdrs.headers.stsseconds=${SWI_HSTS_SECONDS:-15552000}"
+        - "traefik.http.middlewares.swi-sechdrs.headers.stsincludesubdomains=${SWI_HSTS_INCLUDE_SUBDOMAINS:-false}"
+        - "traefik.http.middlewares.swi-sechdrs.headers.stspreload=${SWI_HSTS_PRELOAD:-false}"
         - "traefik.http.middlewares.swi-sechdrs.headers.contenttypenosniff=true"
         - "traefik.http.middlewares.swi-sechdrs.headers.referrerpolicy=strict-origin-when-cross-origin"
         - "traefik.http.middlewares.swi-sechdrs.headers.customframeoptionsvalue=SAMEORIGIN"
@@ -845,6 +849,7 @@ services:
         - "traefik.http.routers.swi-deny.priority=100000"
         - "traefik.http.routers.swi-deny.entrypoints=websecure"
         - "traefik.http.routers.swi-deny.tls=true"
+        - "traefik.http.routers.swi-deny.tls.certresolver=${TRAEFIK_CERT_RESOLVER-letsencrypt}"
         - "traefik.http.routers.swi-deny.service=frontend"
         - "traefik.http.routers.swi-deny.middlewares=swi-deny-all"
         - "traefik.http.middlewares.swi-deny-all.ipallowlist.sourcerange=255.255.255.255/32"
