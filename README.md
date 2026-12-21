@@ -103,7 +103,11 @@ docker swarm leave --force   # only if you ran `docker swarm init` just for this
 | frontend | `frontend` | `swi-frontend` |
 
 Plus a shared `redis` used by both mapproxy (tile cache) and met-public-api (response
-cache). Routing and CORS are handled by Traefik via Swarm service labels (`deploy.labels`;
+cache). Usage statistics go to Umami, a separate Dokploy app (`umani-production-deployment`):
+the frontend's proxy posts the events to Umami's internal address on `dokploy-network`
+(`NUXT_UMAMI_HOST=http://swi-umami:3000`), never through Umami's public URL. Umami's public
+router drops the visitor-address header, so switch `NUXT_UMAMI_HOST` before deploying that
+change, or new visits lose their country. Routing and CORS are handled by Traefik via Swarm service labels (`deploy.labels`;
 Dokploy runs Traefik on the `dokploy-network` external network) - see the CORS note above for the one exception.
 
 `mapproxy-server`, `met-public-api`, and `met-tilling-api` read their replica count from
@@ -243,6 +247,47 @@ Two repos feed config into running containers at boot rather than build time —
 (station lists) are `git pull`ed live by `swi-mapproxy` and `swi-metobs-caching`
 respectively. A change there takes effect on the next container restart, not a new image
 tag.
+
+### TLS certificates
+
+Every TLS router asks Traefik for its certificate through one resolver,
+`tls.certresolver=${TRAEFIK_CERT_RESOLVER-letsencrypt}` (`tests/test_stack_routes.py` keeps it
+that way). The resolver's *name* chooses the certificate provider and the ACME challenge; the
+resolvers themselves are defined in Traefik's static configuration, which is Dokploy's Traefik
+setting, not this repository.
+
+- Unset: `letsencrypt`, Dokploy's own resolver (Let's Encrypt, HTTP-01 challenge).
+- Another name: a resolver you added to Dokploy's Traefik, for example a DNS-01 challenge through
+  Cloudflare's API (certificates renew whatever the DNS records point to), or another ACME
+  provider (`caServer`, plus EAB credentials if the provider needs them).
+- Empty (`TRAEFIK_CERT_RESOLVER=`): no resolver, for local testing with the self-signed cert.
+
+A second resolver in Traefik's static configuration looks like this (the Cloudflare token goes
+in Traefik's environment as `CF_DNS_API_TOKEN`, scoped to DNS edits of the one zone):
+
+```yaml
+certificatesResolvers:
+  letsencrypt-dns:
+    acme:
+      email: <operations address>
+      storage: <the folder of Dokploy's acme.json>/acme-dns.json
+      dnsChallenge:
+        provider: cloudflare
+```
+
+Then set `TRAEFIK_CERT_RESOLVER=letsencrypt-dns` in the Dokploy project and redeploy. Umami
+(`umani-production-deployment`) reads the same variable.
+
+### HSTS
+
+The shared `swi-sechdrs` middleware sends `Strict-Transport-Security` with a six-month max-age
+(`SWI_HSTS_SECONDS`, default `15552000`; `0` sends no header, as for local dev).
+`includeSubDomains` (`SWI_HSTS_INCLUDE_SUBDOMAINS`) and `preload` (`SWI_HSTS_PRELOAD`) are off
+by default. Turning them on binds **every** subdomain of the host to HTTPS in browsers that have
+seen the header, so first check that each of them serves HTTPS (demo, preprod, Umami, and anything
+else under the domain). The browsers' preload list also needs `SWI_HSTS_SECONDS` of at least
+`31536000` (one year), both toggles on, and a submission at <https://hstspreload.org>. Taking a
+domain off that list takes months, so treat it as permanent.
 
 ### Logs and how long they are kept
 

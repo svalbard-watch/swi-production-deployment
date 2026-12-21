@@ -76,6 +76,38 @@ class RoutesTest(unittest.TestCase):
                 self.assertEqual(router["entrypoints"], "websecure")
                 self.assertEqual(router["tls"], "true")
 
+    def test_every_tls_router_takes_the_configured_certificate_resolver(self):
+        for env, expected in (
+            ({}, "letsencrypt"),
+            ({"TRAEFIK_CERT_RESOLVER": "letsencrypt-dns"}, "letsencrypt-dns"),
+            ({"TRAEFIK_CERT_RESOLVER": ""}, ""),
+        ):
+            routers, _ = traefik(env)
+            for name, router in routers.items():
+                with self.subTest(name, env=env):
+                    self.assertEqual(router["tls"], "true")
+                    self.assertEqual(router.get("tls.certresolver"), expected)
+
+    def test_hsts_lasts_six_months_without_subdomains_or_preload_by_default(self):
+        _, middlewares = traefik()
+        headers = middlewares["swi-sechdrs"]
+        self.assertEqual(headers["headers.stsseconds"], "15552000")
+        self.assertEqual(headers["headers.stsincludesubdomains"], "false")
+        self.assertEqual(headers["headers.stspreload"], "false")
+
+    def test_hsts_subdomains_and_preload_can_be_turned_on(self):
+        _, middlewares = traefik(
+            {
+                "SWI_HSTS_SECONDS": "31536000",
+                "SWI_HSTS_INCLUDE_SUBDOMAINS": "true",
+                "SWI_HSTS_PRELOAD": "true",
+            }
+        )
+        headers = middlewares["swi-sechdrs"]
+        self.assertEqual(headers["headers.stsseconds"], "31536000")
+        self.assertEqual(headers["headers.stsincludesubdomains"], "true")
+        self.assertEqual(headers["headers.stspreload"], "true")
+
     def test_every_middleware_used_is_defined(self):
         for edge in ("direct", "cloudflare"):
             for auth in ("swi-open", "swi-gate"):
