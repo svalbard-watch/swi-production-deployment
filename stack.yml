@@ -619,7 +619,7 @@ services:
   # ── elevation-service ───────────────────────────────────────────────────
 
   elevation_api:
-    image: ghcr.io/svalbard-watch/swi-elevationapi:1.0.6
+    image: ghcr.io/svalbard-watch/swi-elevationapi:1.0.7
     logging: *swi-logging
     # nginx+uwsgi+supervisor: the master starts as root to drop to an unprivileged
     # user, so keep only those capabilities (port 5000 is unprivileged, so no
@@ -715,7 +715,7 @@ services:
   # swi-gate (basic auth, staging) and swi-open (no-op, production default).
 
   frontend:
-    image: ghcr.io/svalbard-watch/swi-frontend:2.15.0
+    image: ghcr.io/svalbard-watch/swi-frontend:2.15.1
     logging: *swi-logging
     cap_drop: [ALL]
     read_only: true
