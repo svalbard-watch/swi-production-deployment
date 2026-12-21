@@ -49,12 +49,24 @@
 #     /tmp. The cron jobs and mapproxy write next to their code (logs, clones, temp files),
 #     so they keep a writable root filesystem.
 
+# Logs (privacy policy section 3.1: at most 30 days). Docker can only cap container logs by
+# size, so every service keeps at most 3 files of 10 MB, and no container log describes a
+# visitor: Traefik reaches every service from its own address, and the nginx access logs
+# below record only time, method, path without query, status and timings. The only log with
+# visitor addresses is Traefik's access log, which Dokploy empties (README, "Logs").
+x-logging: &swi-logging
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "3"
+
 services:
 
   # ── shared ──────────────────────────────────────────────────────────────
 
   redis:
     image: redis:8.12-alpine
+    logging: *swi-logging
     # The wrapper command below replaces the image's own switch to the redis user, so run as it
     # explicitly. The ACL file (it holds the password) is written to a private RAM /tmp.
     user: redis
@@ -90,6 +102,7 @@ services:
 
   mapproxy-server:
     image: ghcr.io/svalbard-watch/swi-mapproxy:trixie-p3.13-mp8.1.1-0.0.28
+    logging: *swi-logging
     cap_drop: [ALL]
     volumes:
       - map-data:/mapproxy/data
@@ -194,6 +207,7 @@ services:
   # overlapping start is unhealthy. See https://github.com/svalbard-watch/swi-cron-base
   CRON_seaice_cache:
     image: ghcr.io/svalbard-watch/swi-mapcache-seaice:0.3.3
+    logging: *swi-logging
     cap_drop: [ALL]
     deploy:
       labels:
@@ -210,6 +224,7 @@ services:
 
   CRON_avalanche_cache:
     image: ghcr.io/svalbard-watch/swi-avalanche-caching:0.3.4
+    logging: *swi-logging
     cap_drop: [ALL]
     deploy:
       labels:
@@ -240,6 +255,7 @@ services:
     # /ready so Swarm's start-first rolling update actually gates on real readiness
     # instead of bare liveness.
     image: ghcr.io/svalbard-watch/swi-metobs-backend:3.6.5
+    logging: *swi-logging
     cap_drop: [ALL]
     read_only: true
     volumes:
@@ -316,6 +332,7 @@ services:
 
   met-tilling-api:
     image: ghcr.io/svalbard-watch/swi-titiller:0.1.8
+    logging: *swi-logging
     cap_drop: [ALL]
     read_only: true
     volumes:
@@ -359,6 +376,7 @@ services:
   # is the only finding the image scan reports.
   titiler-cache:
     image: nginx:1.31-alpine-slim
+    logging: *swi-logging
     # The master process starts as root to chown the cache directory and drop to the nginx
     # user for its workers, so keep exactly those capabilities.
     cap_drop: [ALL]
@@ -411,10 +429,14 @@ services:
         map $$http_x_forwarded_proto $$swi_proto { default $$http_x_forwarded_proto; "" $$scheme; }
         # Liveness probes must always reach titiler, never a cached 200.
         map $$uri $$swi_nocache { default 0; /health 1; }
+        # Nothing about the visitor: no address, user agent, referrer or query string.
+        log_format lean '$$time_iso8601 $$request_method $$uri $$status $$body_bytes_sent '
+                        'cache=$$upstream_cache_status upstream=$$upstream_status time=$$upstream_response_time';
 
         server {
           listen 80;
           resolver 127.0.0.11 valid=10s ipv6=off;
+          access_log /dev/stdout lean;
 
           location = /nginx-health { access_log off; default_type text/plain; return 200 "ok"; }
 
@@ -467,6 +489,7 @@ services:
   # contain that URL: a custom access log, and error_log at crit (error lines quote it).
   esri-cache:
     image: nginx:1.31-alpine-slim
+    logging: *swi-logging
     cap_drop: [ALL]
     cap_add: [CHOWN, SETUID, SETGID, DAC_OVERRIDE, NET_BIND_SERVICE]
     deploy:
@@ -558,6 +581,7 @@ services:
   # SWI_SEAICE_MONITORING_ENDPOINT / SWI_AVALANCHE_MONITORING_ENDPOINT pattern above.
   CRON_metobs_cache:
     image: ghcr.io/svalbard-watch/swi-metobs-caching:0.3.4
+    logging: *swi-logging
     cap_drop: [ALL]
     deploy:
       labels:
@@ -578,7 +602,8 @@ services:
   # via a Dokploy Schedule, same DOCKER_CRON stay-alive pattern as above.
   # TODO: add a monitoring/heartbeat ping once the cache run completes.
   CRON_AAforecast_cache:
-    image: ghcr.io/svalbard-watch/swi-aromearctic-caching:0.2.2
+    image: ghcr.io/svalbard-watch/swi-aromearctic-caching:0.2.3
+    logging: *swi-logging
     cap_drop: [ALL]
     deploy:
       labels:
@@ -594,7 +619,8 @@ services:
   # ── elevation-service ───────────────────────────────────────────────────
 
   elevation_api:
-    image: ghcr.io/svalbard-watch/swi-elevationapi:1.0.6
+    image: ghcr.io/svalbard-watch/swi-elevationapi:1.0.7
+    logging: *swi-logging
     # nginx+uwsgi+supervisor: the master starts as root to drop to an unprivileged
     # user, so keep only those capabilities (port 5000 is unprivileged, so no
     # NET_BIND_SERVICE). read_only is intentionally NOT set: the upstream Open Topo
@@ -689,7 +715,8 @@ services:
   # swi-gate (basic auth, staging) and swi-open (no-op, production default).
 
   frontend:
-    image: ghcr.io/svalbard-watch/swi-frontend:2.15.0
+    image: ghcr.io/svalbard-watch/swi-frontend:2.15.1
+    logging: *swi-logging
     cap_drop: [ALL]
     read_only: true
     volumes:
@@ -723,10 +750,14 @@ services:
         - "traefik.http.middlewares.swi-gate.basicauth.removeheader=true"
         - "traefik.http.middlewares.swi-open.headers.customrequestheaders.X-Swi-Gate=open"
 
-        # Security headers shared by all public routers. HSTS is toggleable: SWI_HSTS_SECONDS=0
-        # omits the STS header (Traefik's behaviour), e.g. local dev with the self-signed
-        # *.localhost cert. No includeSubDomains/preload (shared host, many subdomains).
-        - "traefik.http.middlewares.swi-sechdrs.headers.stsseconds=${SWI_HSTS_SECONDS:-300}"
+        # Security headers shared by all public routers. HSTS defaults to six months;
+        # SWI_HSTS_SECONDS=0 omits the STS header (Traefik's behaviour), e.g. local dev with the
+        # self-signed *.localhost cert. includeSubDomains and preload are off by default: they
+        # bind every subdomain of the host to HTTPS, and the preload list needs at least a year
+        # (31536000) plus a submission that takes months to undo (README "HSTS").
+        - "traefik.http.middlewares.swi-sechdrs.headers.stsseconds=${SWI_HSTS_SECONDS:-15552000}"
+        - "traefik.http.middlewares.swi-sechdrs.headers.stsincludesubdomains=${SWI_HSTS_INCLUDE_SUBDOMAINS:-false}"
+        - "traefik.http.middlewares.swi-sechdrs.headers.stspreload=${SWI_HSTS_PRELOAD:-false}"
         - "traefik.http.middlewares.swi-sechdrs.headers.contenttypenosniff=true"
         - "traefik.http.middlewares.swi-sechdrs.headers.referrerpolicy=strict-origin-when-cross-origin"
         - "traefik.http.middlewares.swi-sechdrs.headers.customframeoptionsvalue=SAMEORIGIN"
@@ -818,6 +849,7 @@ services:
         - "traefik.http.routers.swi-deny.priority=100000"
         - "traefik.http.routers.swi-deny.entrypoints=websecure"
         - "traefik.http.routers.swi-deny.tls=true"
+        - "traefik.http.routers.swi-deny.tls.certresolver=${TRAEFIK_CERT_RESOLVER-letsencrypt}"
         - "traefik.http.routers.swi-deny.service=frontend"
         - "traefik.http.routers.swi-deny.middlewares=swi-deny-all"
         - "traefik.http.middlewares.swi-deny-all.ipallowlist.sourcerange=255.255.255.255/32"
@@ -892,6 +924,8 @@ services:
       - NUXT_PUBLIC_MAP_DEFAULT_LOCATION_X=${NUXT_PUBLIC_MAP_DEFAULT_LOCATION_X:-78.2}
       - NUXT_PUBLIC_MAP_DEFAULT_LOCATION_Y=${NUXT_PUBLIC_MAP_DEFAULT_LOCATION_Y:-15.6}
       - NUXT_PUBLIC_ANALYTICS_WEBSITE_ID=${NUXT_PUBLIC_ANALYTICS_WEBSITE_ID:-}
+      # Umami's internal address on dokploy-network (http://swi-umami:3000), not its public URL:
+      # the public router drops the visitor-address header (umani-production-deployment).
       - NUXT_UMAMI_HOST=${NUXT_UMAMI_HOST:-}
       - NUXT_UMAMI_SCRIPT_NAME=${NUXT_UMAMI_SCRIPT_NAME:-}
     networks:
