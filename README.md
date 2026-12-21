@@ -244,6 +244,28 @@ Two repos feed config into running containers at boot rather than build time —
 respectively. A change there takes effect on the next container restart, not a new image
 tag.
 
+### Logs and how long they are kept
+
+The privacy policy (section 3.1) promises that the logs of the reverse proxy and the services
+behind it are kept at most 30 days.
+
+| Log | Where | What it holds | Kept |
+|---|---|---|---|
+| Traefik access log | Dokploy's Traefik (Dokploy, *Requests*) | Visitor address, time, host, path, status | Dokploy's request-log cleanup keeps the last 1000 entries, daily at 00:00 by default: well under a day of traffic |
+| Container logs, every service | Docker, `json-file` | Start-up and error messages; nginx and API request lines without anything about the visitor | At most 3 files of 10 MB per container (`x-logging` in `stack.yml`) |
+| Umami | `umani-production-deployment` | No request log | See that repository |
+
+Docker caps container logs by size, not age, so the 30 days rest on their content. Traefik
+reaches every service from its own address, so no container sees a visitor's address. The
+nginx access logs (`titiler-cache`, `esri-cache`, and `swi-elevationapi`'s image) record only
+time, method, path without query, status and timings. `tests/test_stack_logging.py` fails
+if a service loses its cap or an nginx log gains the address, user agent, referrer or query.
+
+The Traefik access log is the only log with visitor addresses. Its cleanup is a Dokploy
+setting (*Requests*, cron schedule of the request-log cleanup), not part of this repository:
+keep it at least monthly, and check it after a Dokploy update. To confirm the caps on a
+running service: `docker inspect --format '{{.HostConfig.LogConfig}}' <container>`.
+
 ## Secrets
 
 Real values for everything in `.env.example` live in Dokploy's own environment-variable
