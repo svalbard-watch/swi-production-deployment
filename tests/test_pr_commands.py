@@ -13,6 +13,7 @@ from pr_commands import (  # noqa: E402
     add_reference,
     bibtex_to_csl,
     first_command,
+    set_prerelease_type,
     set_release_name,
 )
 
@@ -86,6 +87,53 @@ class NameTest(unittest.TestCase):
             for line in ("/name", "/name " + "x" * 61):
                 with self.assertRaises(CommandError):
                     set_release_name(path, line)
+
+
+class PrereleaseTest(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.version = Path(tmp.name, "version.json")
+        self.tags = Path(tmp.name, "tags.txt")
+        self.version.write_text('{\n  "release": "3.0.0",\n  "prerelease_type": null\n}\n')
+
+    def run_command(self, line, tags=""):
+        self.tags.write_text(tags)
+        return set_prerelease_type(self.version, self.tags, line)
+
+    def written(self):
+        return json.loads(self.version.read_text())
+
+    def test_first_alpha_is_numbered_one(self):
+        self.assertEqual(self.run_command("/alpha"), ("3.0.0", "alpha1"))
+        self.assertEqual(self.written(), {"release": "3.0.0", "prerelease_type": "alpha1"})
+
+    def test_goes_one_past_the_highest_released_number(self):
+        tags = "3.0.0-alpha1\n3.0.0-alpha3\n3.0.0-beta1\n2.0.9-alpha7\n3.0.0\n"
+        self.assertEqual(self.run_command("/alpha", tags)[1], "alpha4")
+        self.assertEqual(self.run_command("/beta", tags)[1], "beta2")
+
+    def test_release_candidates_and_other_versions_are_not_counted(self):
+        tags = "3.0.0-alpha2-rc1\n3.0.0-alpha2-rc2\n3.0.1-alpha5\n13.0.0-alpha9\n3x0x0-alpha8\n"
+        self.assertEqual(self.run_command("/alpha", tags)[1], "alpha1")
+
+    def test_stable_clears_the_qualifier(self):
+        self.version.write_text('{"release": "3.0.0", "prerelease_type": "beta2"}')
+        self.assertEqual(self.run_command("/stable"), ("3.0.0", None))
+        self.assertEqual(self.written(), {"release": "3.0.0", "prerelease_type": None})
+
+    def test_keeps_line_endings_and_the_release(self):
+        self.version.write_bytes(b'{\r\n  "release": "3.0.0",\r\n  "prerelease_type": null\r\n}\r\n')
+        self.run_command("/beta")
+        raw = self.version.read_bytes()
+        self.assertIn(b"\r\n", raw)
+        self.assertEqual(json.loads(raw), {"release": "3.0.0", "prerelease_type": "beta1"})
+
+    def test_rejects_text_after_the_command_and_unknown_commands(self):
+        for line in ("/alpha now", "/stable please", "/alphabet", "/name x"):
+            with self.assertRaises(CommandError, msg=line):
+                self.run_command(line)
+        self.assertIsNone(self.written()["prerelease_type"])
 
 
 class ReferenceTest(unittest.TestCase):
