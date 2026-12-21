@@ -924,6 +924,8 @@ services:
       - NUXT_PUBLIC_MAP_DEFAULT_LOCATION_X=${NUXT_PUBLIC_MAP_DEFAULT_LOCATION_X:-78.2}
       - NUXT_PUBLIC_MAP_DEFAULT_LOCATION_Y=${NUXT_PUBLIC_MAP_DEFAULT_LOCATION_Y:-15.6}
       - NUXT_PUBLIC_ANALYTICS_WEBSITE_ID=${NUXT_PUBLIC_ANALYTICS_WEBSITE_ID:-}
+      # Umami's internal address on dokploy-network (http://swi-umami:3000), not its public URL:
+      # the public router drops the visitor-address header (umani-production-deployment).
       - NUXT_UMAMI_HOST=${NUXT_UMAMI_HOST:-}
       - NUXT_UMAMI_SCRIPT_NAME=${NUXT_UMAMI_SCRIPT_NAME:-}
     networks:

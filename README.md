@@ -103,7 +103,11 @@ docker swarm leave --force   # only if you ran `docker swarm init` just for this
 | frontend | `frontend` | `swi-frontend` |
 
 Plus a shared `redis` used by both mapproxy (tile cache) and met-public-api (response
-cache). Routing and CORS are handled by Traefik via Swarm service labels (`deploy.labels`;
+cache). Usage statistics go to Umami, a separate Dokploy app (`umani-production-deployment`):
+the frontend's proxy posts the events to Umami's internal address on `dokploy-network`
+(`NUXT_UMAMI_HOST=http://swi-umami:3000`), never through Umami's public URL. Umami's public
+router drops the visitor-address header, so switch `NUXT_UMAMI_HOST` before deploying that
+change, or new visits lose their country. Routing and CORS are handled by Traefik via Swarm service labels (`deploy.labels`;
 Dokploy runs Traefik on the `dokploy-network` external network) - see the CORS note above for the one exception.
 
 `mapproxy-server`, `met-public-api`, and `met-tilling-api` read their replica count from
