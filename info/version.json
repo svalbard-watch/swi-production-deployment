@@ -30,7 +30,7 @@
     },
     "swi-aromearctic-caching": {
       "url": "https://github.com/svalbard-watch/swi-aromearctic-caching",
-      "version": "0.2.2"
+      "version": "0.2.3"
     },
     "swi-elevationapi": {
       "url": "https://github.com/svalbard-watch/swi-elevationapi",
