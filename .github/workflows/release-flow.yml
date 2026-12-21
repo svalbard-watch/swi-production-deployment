@@ -66,7 +66,7 @@ jobs:
         # it was kept continuously up to date by update-info.py while the staging
         # branch was open (see update_services_info.yml), no re-bump needed here.
         # Composes in the alpha/beta qualifier if one was set via a /alpha or /beta PR
-        # comment (see set-prerelease-type.yml) - .release itself always stays pure
+        # comment (see pr-commands.yml) - .release itself always stays pure
         # X.Y.Z semver, so this is what turns it into the actual shipped tag.
         id: get_version
         run: |
@@ -301,7 +301,7 @@ jobs:
 
       - name: Set placeholder next version
         # Also resets prerelease_type to null: alpha/beta is a per-cycle choice (set
-        # via a /alpha or /beta PR comment - see set-prerelease-type.yml), not sticky
+        # via a /alpha or /beta PR comment - see pr-commands.yml), not sticky
         # across cycles, so a new staging branch always starts out as a plain stable
         # release unless someone explicitly marks it again.
         run: |

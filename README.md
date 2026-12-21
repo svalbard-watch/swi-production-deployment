@@ -178,6 +178,7 @@ limit. The defaults are sized for about 60 students working behind one address:
 | api | `/api/v3/`, `/oeapi/` | 60 | 600 | 200 | `SWI_RATELIMIT`, `SWI_INFLIGHT_API` |
 | app | the frontend | 200 | 6000 | - | `SWI_RATELIMIT_APP` |
 | umami | `/_umami/api/send` | 10 | 120 | - | `SWI_RATELIMIT_UMAMI` |
+| esri | `/esri/` (World Imagery tiles) | 20 | 400 | - | `SWI_RATELIMIT_ESRI` |
 
 **Institution networks.** Set `SWI_INSTITUTION_RULE` in Dokploy to a Traefik rule matching
 their ranges, to give them five times these limits:
@@ -222,6 +223,21 @@ response carries `X-Cache-Status: HIT|MISS|BYPASS|STALE`). The cache is shared b
 public `/tiles/` route and the staging frontend proxy, lives in the `titiler-cache`
 volume (max 2 GB), and CORS is still added by Traefik after it.
 
+### Esri World Imagery cache
+
+The frontend serves the World Imagery base layer at `/esri/`, and checks every tile request:
+it must come from the app's own page, carry a valid short-lived token, and stay within the
+world below zoom 7 or the Svalbard area above it (up to zoom 17). It then asks the internal
+`esri-cache` service (nginx), which adds the API key (`SWI_ESRI_API_KEY`, see `API_KEYS.md`)
+and fetches the tile from Esri. `esri-cache` has no Traefik route, sends Esri none of the
+visitor's headers, and keeps the key out of its logs: its access log has one line per request
+with `cache=HIT|MISS`, and its error log only shows critical errors.
+
+Imagery tiles are kept for 1 hour (Esri allows a day) in the `esri-cache` volume (max 2 GB).
+Esri's answers that are not images, such as errors and missing tiles, are never cached.
+Sharing cached tiles between visitors is a decision recorded in the Esri compliance issue in
+`swi-maintenance`; to stop it, remove the `proxy_cache` lines from `esri-cache` and redeploy.
+
 Two repos feed config into running containers at boot rather than build time —
 `swi-mapproxy-configuration` (mapproxy.yaml) and `swi-metobs-station-configuration`
 (station lists) are `git pull`ed live by `swi-mapproxy` and `swi-metobs-caching`
@@ -250,9 +266,9 @@ The backend's own README lists every variable and how it stays within GitHub's r
    `info/version.json`'s `release` field is kept continuously up to date during the cycle —
    its value is derived automatically from the highest-severity version bump seen across
    the services that actually changed (see `update-info.py`), not incremented by hand. A
-   collaborator with write access can also mark the cycle as a pre-release line by
-   commenting `/alpha` or `/beta` (`/stable` to clear it) on this branch's promotion PR —
-   see `.github/workflows/set-prerelease-type.yml`.
+   maintainer can also mark the cycle as a pre-release line by commenting `/alpha` or
+   `/beta` (`/stable` to clear it) on this branch's promotion PR into `pre-prod` — see
+   [PR commands](#pr-commands).
 2. Merging the staging branch into **`pre-prod`** (a PR opened and kept up to date
    automatically - `ensure-preprod-pr.yml`): mints a GitHub pre-release at that version
    (`X.Y.Z-rc1`, or `X.Y.Z-alphaN-rc1` if marked alpha/beta), and Dokploy auto-deploys
@@ -264,7 +280,8 @@ The backend's own README lists every variable and how it stays within GitHub's r
    mergeable — a broken stack can't reach production. It also blocks the merge outright if
    a staging fix is still mid-promotion, so production can't ship ahead of it. Merging it
    mints the real GitHub Release (`X.Y.Z`, or `X.Y.Z-alphaN` marked as a pre-release if the
-   cycle was tagged alpha/beta), creates a `release/X.Y.Z` branch as a pure historical
+   cycle was tagged alpha/beta; the qualifier is chosen on the staging PR, it cannot be
+   changed on this one), creates a `release/X.Y.Z` branch as a pure historical
    marker (never touched again after creation), syncs `pre-prod` to match what just shipped,
    and cuts the next `staging/X.Y.Z+1` cycle - all with no manual steps beyond the two
    promotion-PR merges.
@@ -352,6 +369,8 @@ change to it only takes effect once it is on `main`.
 |---|---|---|
 | `/ignore <image> <CVE-id\|all> <reason> [until YYYY-MM-DD]` | any promotion PR | acknowledges image-gate findings on this PR (default 14 days, at most 90) and re-runs the gate |
 | `/name <release name>` | `staging/*` → `pre-prod` | sets `release_name` in `info/version.json` |
+| `/alpha`, `/beta` | `staging/*` → `pre-prod` | marks the cycle as a pre-release: sets `prerelease_type` in `info/version.json` to `alphaN` or `betaN`, N being the next number not yet used by a release of this version. The tags become `X.Y.Z-alphaN-rc1` at pre-prod and `X.Y.Z-alphaN` (a GitHub pre-release) in production |
+| `/stable` | `staging/*` → `pre-prod` | clears it: the cycle ships as a plain `X.Y.Z` |
 | `/add-ref` + a BibTeX block | `staging/*` → `pre-prod` | adds the reference to `info/references.json` |
 | `/hold <image> <tag> <reason>` | `staging/*` → `pre-prod`, `pre-prod` → `main` | pins the image at that tag in `stack.yml` and records the hold: the updater skips it |
 | `/unhold <image>` | the same | removes the hold; the next updater run moves the image forward |

@@ -44,6 +44,18 @@ class PromotionSummaryTest(unittest.TestCase):
         self.assertNotIn("frozen", out)
         self.assertIn("frozen", build_summary(base, base, production=True))
 
+    def test_lists_the_prerelease_commands_as_staging_only_on_the_production_pr(self):
+        base = version("2.0.9", a="1.0.0")
+        for production in (False, True):
+            out = build_summary(base, base, production=production)
+            self.assertIn("| `/alpha` or `/beta` |", out)
+            self.assertIn("| `/stable` |", out)
+        on_production = build_summary(base, base, production=True)
+        rows = [line for line in on_production.splitlines() if line.startswith(("| `/alpha`", "| `/stable`"))]
+        self.assertEqual(len(rows), 2)
+        self.assertTrue(all(row.endswith("| staging PR only |") for row in rows))
+        self.assertIn("`/name`, `/alpha`, `/beta`, `/stable` and `/add-ref` change files", on_production)
+
     def test_names_the_right_target_and_signs_off(self):
         base, head = version("2.0.9", a="1.0.0"), version("2.1.0", a="1.1.0")
         staging = build_summary(base, head)

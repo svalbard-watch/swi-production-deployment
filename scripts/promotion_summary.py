@@ -157,6 +157,9 @@ def maintainer_help(production):
         "each finding. Several `/ignore` lines may go in one comment. | this PR |",
         f"| `/name <release name>` | Sets the release name (`release_name` in `info/version.json`), "
         f"used in the GitHub release title. | {where} |",
+        f"| `/alpha` or `/beta` | Marks the cycle as a pre-release (`prerelease_type` in `info/version.json`, "
+        f"for example `3.0.0-alpha2`: the next number not yet used by a release). | {where} |",
+        f"| `/stable` | Clears `/alpha` or `/beta`: the cycle ships as a plain release. | {where} |",
         f"| `/add-ref` followed by a bibtex code block | Adds the BibTeX entry to `info/references.json`; "
         f"the BibTeX `note` field becomes the tag shown in the app. | {where} |",
         f"| `/hold <image> <tag> <reason>` | Pins the image at that tag in `stack.yml`; the version "
@@ -181,7 +184,8 @@ def maintainer_help(production):
     if production:
         lines += [
             "",
-            "`/name` and `/add-ref` change files on the PR branch. `pre-prod` is frozen at this stage, "
+            "`/name`, `/alpha`, `/beta`, `/stable` and `/add-ref` change files on the PR branch. "
+            "`pre-prod` is frozen at this stage, "
             "so run them on the `staging/*` PR instead.",
         ]
     lines += ["", "</details>"]
