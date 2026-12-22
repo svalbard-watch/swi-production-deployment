@@ -146,6 +146,11 @@ container unhealthy.
 | `CRON_avalanche_cache` | daily | 300 | `SWI_CRON_AVALANCHE_MAX_SECONDS` |
 | `CRON_seaice_cache` | polled | 180 | `SWI_CRON_SEAICE_MAX_SECONDS` |
 
+Each job also calls a heartbeat URL after a successful run, so a monitoring service raises an alert
+when the runs stop, even if a failed run leaves the old data online: `SWI_METOBS_MONITORING_ENDPOINT`,
+`SWI_AAFORECAST_MONITORING_ENDPOINT`, `SWI_AVALANCHE_MONITORING_ENDPOINT` and
+`SWI_SEAICE_MONITORING_ENDPOINT`. Unset, the job runs without one.
+
 To see a stuck job: `docker service ps <stack>_CRON_metobs_cache` shows the replaced tasks, and
 `docker inspect` on the container shows the healthcheck message (for example "run active for 640s, longer
 than SWI_CRON_MAX_SECONDS=600").

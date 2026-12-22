@@ -592,8 +592,6 @@ services:
   # Cache met observations from met.no. Prod: cron every 10 minutes via a Dokploy
   # Schedule (`docker exec <container> run-cron`) — DOCKER_CRON keeps this container
   # alive between runs instead of exiting after the first pass.
-  # TODO: add a monitoring/heartbeat ping once the cache run completes, matching the
-  # SWI_SEAICE_MONITORING_ENDPOINT / SWI_AVALANCHE_MONITORING_ENDPOINT pattern above.
   CRON_metobs_cache:
     image: ghcr.io/svalbard-watch/swi-metobs-caching:0.3.4
     logging: *swi-logging
@@ -610,12 +608,14 @@ services:
       - SWI_CRON_MAX_SECONDS=${SWI_CRON_METOBS_MAX_SECONDS:-600}
       - SWI_HOLFUY_API_KEY=${SWI_METOBS_HOLFUY_API_KEY?Variable not set}
       - SWI_FROST_API_KEY=${SWI_METOBS_FROST_API_KEY?Variable not set}
+      # Heartbeat after a run that reached a station (from the release with
+      # svalbard-watch/swi-metobs-caching#62; older images ignore it)
+      - SWI_METOBS_MONITORING_ENDPOINT=${SWI_METOBS_MONITORING_ENDPOINT}
     networks:
       - internal
 
   # Cache AROME-Arctic weather forecasts. Prod: cron at 01:30, 07:30, 13:30, 19:30 UTC
   # via a Dokploy Schedule, same DOCKER_CRON stay-alive pattern as above.
-  # TODO: add a monitoring/heartbeat ping once the cache run completes.
   CRON_AAforecast_cache:
     image: ghcr.io/svalbard-watch/swi-aromearctic-caching:0.2.3
     logging: *swi-logging
@@ -628,6 +628,9 @@ services:
     environment:
       - DOCKER_CRON=1
       - SWI_CRON_MAX_SECONDS=${SWI_CRON_AAFORECAST_MAX_SECONDS:-1200}
+      # Heartbeat after a run that wrote every product (from the release with
+      # svalbard-watch/swi-aromearctic-caching#47; older images ignore it)
+      - SWI_AAFORECAST_MONITORING_ENDPOINT=${SWI_AAFORECAST_MONITORING_ENDPOINT}
     networks:
       - internal
 
