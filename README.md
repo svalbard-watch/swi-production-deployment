@@ -415,6 +415,22 @@ An image pinned with `/hold` (see [PR commands](#pr-commands)) is listed in
 
 Locally, run `python update_versions.py --dry-run`. Tests: `pytest tests/`.
 
+### The map server's configuration
+
+`mapproxy-server` checks out `SWI_MAPPROXY_CONFIG_REF` of
+[swi-mapproxy-configuration](https://github.com/svalbard-watch/swi-mapproxy-configuration)
+(`mapproxy.yaml` and the layer metadata) when it starts, and does not start if it cannot. The
+value in `stack.yml` is a full commit id or a release tag, never a branch
+(`tests/test_stack_mapproxy_config.py`), so a configuration change goes through staging and
+pre-prod like an image bump.
+
+The updater bumps it (`config_refs` in `.github/version-updater.yml`): when `main` of the
+configuration repository is ahead of the pinned commit, it commits the new commit id to the
+staging branch with the image bumps, and the commit lists the compare link. It never moves the pin
+back, and it leaves it alone (with a warning in the run) if `main` was rewritten and no longer
+contains it. To hold a configuration version, add `SWI_MAPPROXY_CONFIG_REF` to `ignore` in
+that file.
+
 ## Image vulnerability scan
 
 `.github/workflows/scan-deployed-images.yml` scans every image referenced by `stack.yml`
