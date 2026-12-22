@@ -17,7 +17,9 @@
 #
 # CORS is enforced at the Traefik layer (accesscontrolalloworiginlist middleware) for
 # mapproxy-server, met-tilling-api and elevation_api, all of which have no CORS handling
-# of their own. met-public-api is the one exception: it already does CORS at the
+# of their own. The data is public and read-only, so these middlewares allow GET, HEAD and
+# OPTIONS without credentials: no other site can make a visitor's browser send cookies or
+# an Authorization header to them. met-public-api is the one exception: it already does CORS at the
 # application level (FastAPI CORSMiddleware, driven by its own CORS_ALLOWED_ORIGINS env
 # var) so it intentionally does NOT also get a Traefik CORS middleware here — stacking
 # both would produce duplicate/conflicting Access-Control-Allow-Origin headers.
@@ -127,10 +129,10 @@ services:
         - "traefik.docker.network=dokploy-network"
 
         # CORS middleware
-        - "traefik.http.middlewares.mapproxycors.headers.accesscontrolallowmethods=GET,POST,PUT,DELETE,OPTIONS"
+        - "traefik.http.middlewares.mapproxycors.headers.accesscontrolallowmethods=GET,HEAD,OPTIONS"
         - "traefik.http.middlewares.mapproxycors.headers.accesscontrolallowheaders=*"
         - "traefik.http.middlewares.mapproxycors.headers.accesscontrolalloworiginlist=${CORS_ALLOWED_ORIGINS?Variable not set}"
-        - "traefik.http.middlewares.mapproxycors.headers.accesscontrolallowcredentials=true"
+        - "traefik.http.middlewares.mapproxycors.headers.accesscontrolallowcredentials=false"
 
         # Cache lifetime of the tiles, legends and capabilities, except sea ice and avalanche
         # (see the revalidate router below), whose own headers must reach the browser.
@@ -397,10 +399,10 @@ services:
 
         # CORS middleware (titiller has no CORS handling of its own). Applied by Traefik, after
         # the cache, so cached bodies are shared between origins.
-        - "traefik.http.middlewares.titillercors.headers.accesscontrolallowmethods=GET,POST,PUT,DELETE,OPTIONS"
+        - "traefik.http.middlewares.titillercors.headers.accesscontrolallowmethods=GET,HEAD,OPTIONS"
         - "traefik.http.middlewares.titillercors.headers.accesscontrolallowheaders=*"
         - "traefik.http.middlewares.titillercors.headers.accesscontrolalloworiginlist=${CORS_ALLOWED_ORIGINS?Variable not set}"
-        - "traefik.http.middlewares.titillercors.headers.accesscontrolallowcredentials=true"
+        - "traefik.http.middlewares.titillercors.headers.accesscontrolallowcredentials=false"
 
         # Middleware
         - "traefik.http.middlewares.titiller-stripprefix.stripprefix.prefixes=/tiles"
@@ -659,10 +661,10 @@ services:
         - "traefik.docker.network=dokploy-network"
 
         # CORS middleware
-        - "traefik.http.middlewares.oeapicors.headers.accesscontrolallowmethods=GET,POST,PUT,DELETE,OPTIONS"
+        - "traefik.http.middlewares.oeapicors.headers.accesscontrolallowmethods=GET,HEAD,OPTIONS"
         - "traefik.http.middlewares.oeapicors.headers.accesscontrolallowheaders=*"
         - "traefik.http.middlewares.oeapicors.headers.accesscontrolalloworiginlist=${CORS_ALLOWED_ORIGINS?Variable not set}"
-        - "traefik.http.middlewares.oeapicors.headers.accesscontrolallowcredentials=true"
+        - "traefik.http.middlewares.oeapicors.headers.accesscontrolallowcredentials=false"
 
         # Middleware: rewrite the public route prefix to the app's own /api/ prefix. The service
         # serves /api/v1/svalbard (Open Topo Data) and the deprecated Open-Elevation

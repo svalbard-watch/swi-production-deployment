@@ -198,6 +198,23 @@ class RoutesTest(unittest.TestCase):
             with self.subTest(path):
                 self.assertEqual(bool(re.search(pattern, path)), expected)
 
+    def test_cors_is_read_only_without_credentials(self):
+        routers, middlewares = public_routers({"CORS_ALLOWED_ORIGINS": "https://example.com"})
+        cors = {name: options for name, options in middlewares.items()
+                if any(key.startswith("headers.accesscontrol") for key in options)}
+        self.assertEqual(set(cors), {"mapproxycors", "titillercors", "oeapicors"})
+        for name, options in cors.items():
+            with self.subTest(name):
+                self.assertEqual(options["headers.accesscontrolallowmethods"], "GET,HEAD,OPTIONS")
+                self.assertEqual(options["headers.accesscontrolallowcredentials"], "false")
+                self.assertEqual(
+                    options["headers.accesscontrolalloworiginlist"], "https://example.com"
+                )
+        # met-public-api does its own CORS (FastAPI); no Traefik CORS on top of it
+        for name in ("metobs", "metobs-inst"):
+            with self.subTest(name):
+                self.assertEqual(set(routers[name]["middlewares"]) & set(cors), set())
+
     def test_institution_routes_match_nobody_until_a_rule_is_set(self):
         routers, _ = public_routers()
         self.assertTrue(routers["frontend-inst"]["rule"].endswith("&& (ClientIP(`192.0.2.1`))"))
