@@ -183,6 +183,21 @@ class RoutesTest(unittest.TestCase):
                    if "headers.customresponseheaders.Cache-Control" in options]
         self.assertEqual(setting, ["mapproxycache"])
 
+    def test_the_map_server_pages_are_sandboxed_and_nothing_else_is(self):
+        routers, middlewares = public_routers()
+        self.assertEqual(
+            middlewares["mapproxysandbox"]["headers.contentsecuritypolicy"],
+            "sandbox allow-scripts; frame-ancestors 'self'",
+        )
+        for name, router in routers.items():
+            with self.subTest(name):
+                self.assertEqual(
+                    "mapproxysandbox" in router["middlewares"], name.startswith("mapproxy-")
+                )
+        setting = [name for name, options in middlewares.items()
+                   if "headers.contentsecuritypolicy" in options]
+        self.assertEqual(setting, ["mapproxysandbox"])
+
     def test_only_the_sea_ice_and_avalanche_paths_revalidate(self):
         routers, _ = public_routers()
         pattern = re.search(r"PathRegexp\(`([^`]+)`\)", routers["mapproxy-revalidate"]["rule"]).group(1)
