@@ -306,14 +306,15 @@ def test_apply_change_refuses_when_the_line_is_gone(tmp_path):
 
 def test_load_config(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
-    assert uv.load_config() == {"ignore": [], "images": {}, "holds": {}}
+    assert uv.load_config() == {"ignore": [], "images": {}, "config_refs": {}, "holds": {}}
     (tmp_path / ".github").mkdir()
     (tmp_path / uv.CONFIG_PATH).write_text("ignore:\nimages:\n")
-    assert uv.load_config() == {"ignore": [], "images": {}, "holds": {}}
+    assert uv.load_config() == {"ignore": [], "images": {}, "config_refs": {}, "holds": {}}
     (tmp_path / uv.CONFIG_PATH).write_text("ignore: [redis]\nimages:\n  traefik: {release_notes_repo: t/t}\n")
     assert uv.load_config() == {
         "ignore": ["redis"],
         "images": {"traefik": {"release_notes_repo": "t/t"}},
+        "config_refs": {},
         "holds": {},
     }
 
@@ -472,3 +473,156 @@ def test_main_truncates_huge_notes(repo, monkeypatch):
 def test_main_up_to_date(repo, capsys):
     uv.main(["--image", "nginx"])
     assert capsys.readouterr().out.endswith("Up-to-date - Nothing to change\n")
+
+
+# --- pinned configuration commits ---------------------------------------------------------
+
+OLD = "a" * 40
+NEW = "b" * 40
+CONFIG_REPO = "svalbard-watch/swi-mapproxy-configuration"
+REF_CONFIG = {
+    "ignore": [],
+    "images": {},
+    "config_refs": {"SWI_MAPPROXY_CONFIG_REF": {"repo": CONFIG_REPO, "branch": "main"}},
+}
+REF_STACK = f"""\
+services:
+  mapproxy:
+    image: ghcr.io/svalbard-watch/swi-mapproxy:trixie-p3.13-mp8.1.1-0.0.30
+    environment:
+      # pinned, see the README
+      - SWI_MAPPROXY_CONFIG_REF={OLD}
+      - MAPPROXY_REDIS_HOST=redis
+  other:
+    environment:
+      SWI_MAPPROXY_CONFIG_REF: "{OLD}"  # dict form
+      UNRELATED: x
+"""
+
+
+@pytest.fixture
+def github(monkeypatch):
+    """github_api replaced: the branch head and the compare status; every path is recorded."""
+    state = {"head": NEW, "status": "ahead", "error": None, "paths": []}
+
+    def github_api(path):
+        state["paths"].append(path)
+        if state["error"]:
+            raise state["error"]
+        if "/commits/" in path:
+            return {"sha": state["head"]}
+        return {"status": state["status"]}
+
+    monkeypatch.setattr(uv, "github_api", github_api)
+    monkeypatch.delenv("GITHUB_ACTIONS", raising=False)
+    return state
+
+
+def test_service_environment_reads_both_forms():
+    assert uv.service_environment({"environment": ["A=1", "B=x=y", "C"]}) == {"A": "1", "B": "x=y"}
+    assert uv.service_environment({"environment": {"A": 1, "B": None}}) == {"A": "1", "B": ""}
+    assert uv.service_environment({}) == {} and uv.service_environment(None) == {}
+
+
+def test_find_config_refs(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "stack.yml").write_text(REF_STACK)
+    (tmp_path / "compose.broken.yml").write_text("services: [unclosed\n")  # skipped
+    assert uv.find_config_refs({"SWI_MAPPROXY_CONFIG_REF"}) == [
+        ("stack.yml", "SWI_MAPPROXY_CONFIG_REF", OLD),
+    ]
+
+
+def test_github_api_reads_with_the_token(web, monkeypatch):
+    answers, requests = web
+    answers.append(FakeResponse({"sha": NEW}))
+    monkeypatch.setenv("GITHUB_TOKEN", "t0ken")
+    assert uv.github_api(f"repos/{CONFIG_REPO}/commits/main") == {"sha": NEW}
+    assert requests[0].full_url == f"https://api.github.com/repos/{CONFIG_REPO}/commits/main"
+    assert requests[0].get_header("Authorization") == "Bearer t0ken"
+
+
+def test_a_pin_behind_main_moves_to_its_head(github):
+    changes, rows = uv.check_config_refs([("stack.yml", "SWI_MAPPROXY_CONFIG_REF", OLD)], REF_CONFIG)
+    assert changes == [
+        {
+            "file": "stack.yml",
+            "name": "SWI_MAPPROXY_CONFIG_REF",
+            "repo": "swi-mapproxy-configuration",
+            "old": OLD,
+            "new": NEW,
+            "kind": "internal",
+            "update_type": "patch",
+            "notes_url": f"https://github.com/{CONFIG_REPO}/compare/{OLD}...{NEW}",
+            "config_ref": True,
+        }
+    ]
+    assert rows == [("stack.yml", "SWI_MAPPROXY_CONFIG_REF", OLD, f"→ {NEW} (main, commit)")]
+    assert github["paths"] == [
+        f"repos/{CONFIG_REPO}/commits/main",
+        f"repos/{CONFIG_REPO}/compare/{OLD}...{NEW}",
+    ]
+
+
+def test_a_pin_at_the_head_is_up_to_date(github):
+    github["head"] = OLD
+    changes, rows = uv.check_config_refs([("stack.yml", "SWI_MAPPROXY_CONFIG_REF", OLD)], REF_CONFIG)
+    assert changes == [] and rows[0][3] == "up to date"
+    assert len(github["paths"]) == 1  # no compare needed
+
+
+@pytest.mark.parametrize("status", ["behind", "diverged"])
+def test_a_pin_never_moves_back_or_across_a_rewritten_branch(github, status, capsys):
+    github["status"] = status
+    changes, rows = uv.check_config_refs([("stack.yml", "SWI_MAPPROXY_CONFIG_REF", OLD)], REF_CONFIG)
+    assert changes == [] and rows[0][3] == f"skipped: main is {status}"
+    assert "check it by hand" in capsys.readouterr().err
+
+
+def test_config_refs_skip_tags_ignored_names_errors_and_filters(github):
+    refs = [("stack.yml", "SWI_MAPPROXY_CONFIG_REF", "v1.2.0")]
+    assert uv.check_config_refs(refs, REF_CONFIG)[1][0][3] == "skipped: not a full commit id"
+
+    refs = [("stack.yml", "SWI_MAPPROXY_CONFIG_REF", OLD)]
+    ignored = {**REF_CONFIG, "ignore": ["SWI_MAPPROXY_CONFIG_REF"]}
+    assert uv.check_config_refs(refs, ignored)[1][0][3] == "ignored (config)"
+    assert uv.check_config_refs(refs, REF_CONFIG, only="external") == ([], [])
+    assert uv.check_config_refs(refs, REF_CONFIG, image_filter="redis") == ([], [])
+    assert len(uv.check_config_refs(refs, REF_CONFIG, image_filter="swi-mapproxy-configuration")[0]) == 1
+    assert github["paths"][:1] == [f"repos/{CONFIG_REPO}/commits/main"]
+
+    github["error"] = urllib.error.URLError("down")
+    assert uv.check_config_refs(refs, REF_CONFIG)[1][0][3] == "error reading the repository"
+
+
+def test_replace_env_keeps_quotes_and_comments():
+    text, count = uv.replace_env(REF_STACK, "SWI_MAPPROXY_CONFIG_REF", OLD, NEW)
+    assert count == 2
+    assert f"      - SWI_MAPPROXY_CONFIG_REF={NEW}\n" in text
+    assert f'      SWI_MAPPROXY_CONFIG_REF: "{NEW}"  # dict form\n' in text
+    assert "# pinned, see the README" in text and OLD not in text
+
+
+def test_notes_for_a_config_ref_link_the_changes():
+    change = {"name": "SWI_MAPPROXY_CONFIG_REF", "old": OLD, "new": NEW, "kind": "internal",
+              "update_type": "patch", "notes_url": "https://x/compare", "config_ref": True}
+    assert uv.render_notes(change, {}).endswith("Changes: https://x/compare")
+
+
+def test_main_bumps_the_config_ref_with_the_images(tmp_path, monkeypatch, registry, github):
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "stack.yml").write_text(REF_STACK.replace("0.0.30", "0.0.29"), newline="")
+    (tmp_path / ".github").mkdir()
+    (tmp_path / uv.CONFIG_PATH).write_text(
+        f"config_refs:\n  SWI_MAPPROXY_CONFIG_REF: {{repo: {CONFIG_REPO}}}\n"
+    )
+    TAGS[("ghcr.io", "svalbard-watch/swi-mapproxy")] = ["trixie-p3.13-mp8.1.1-0.0.29"]
+    try:
+        uv.main(["--only", "internal", "--json", "changes.json"])
+    finally:
+        del TAGS[("ghcr.io", "svalbard-watch/swi-mapproxy")]
+    stack = (tmp_path / "stack.yml").read_text()
+    assert f"SWI_MAPPROXY_CONFIG_REF={NEW}" in stack and OLD not in stack
+    planned = json.loads((tmp_path / "changes.json").read_text())
+    # Both services pin the same commit: one change, applied to both lines.
+    assert [(c["repo"], c["new"]) for c in planned] == [("swi-mapproxy-configuration", NEW)]

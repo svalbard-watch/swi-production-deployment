@@ -9,6 +9,10 @@ Replaces Renovate for this repo (see .github/workflows/update-versions.yml):
 Tags are read from the registry itself (v2 tags/list, anonymous token), not from
 GitHub releases: a release without a pushed image (seen for real with
 swi-metobs-backend 3.0.5 and swi-mapcache-seaice 0.0.14) must never be picked.
+
+Configuration repositories pinned to a commit in a service's environment (`config_refs` in
+CONFIG_PATH, e.g. SWI_MAPPROXY_CONFIG_REF) move to the head of their branch the same way,
+as internal bumps.
 """
 
 import argparse
@@ -35,6 +39,7 @@ MAX_NOTES_RELEASES = 15
 MAX_NOTES_BODY = 2000
 MAX_NOTES_TOTAL = 60000
 
+COMMIT_RE = re.compile(r"^[0-9a-f]{40}$")
 TAG_RE = re.compile(r"^(?P<prefix>\D*)(?P<num>\d+(?:\.\d+)*)(?P<suffix>.*)$")
 
 # Matches @username or @org/team when not preceded by word/email/backtick characters
@@ -266,6 +271,9 @@ def render_notes(change, config):
     lines = [f"### `{change['name']}` `{change['old']}` → `{change['new']}`", ""]
     if change.get("update_type"):
         lines += [f"Update type: **{change['update_type']}**", ""]
+    if change.get("config_ref"):
+        lines.append(f"Changes: {change['notes_url']}")
+        return "\n".join(lines)
     if change["kind"] == "internal":
         lines.append(f"Release notes: {change['notes_url']}")
         return "\n".join(lines)
@@ -316,6 +324,95 @@ def render_notes(change, config):
     return "\n".join(lines)
 
 
+# -------------------------------------------------------------------- config refs
+
+
+def service_environment(service):
+    """A service's environment as {name: value}, from either compose form."""
+    environment = (service or {}).get("environment") or {}
+    if isinstance(environment, dict):
+        return {str(k): "" if v is None else str(v) for k, v in environment.items()}
+    pairs = (str(item).split("=", 1) for item in environment)
+    return {pair[0]: pair[1] for pair in pairs if len(pair) == 2}
+
+
+def find_config_refs(names):
+    """Every (compose or stack file, variable, value) where a service sets one of `names`."""
+    found = []
+    files = glob.glob("**/[cd]ompose*.yml", recursive=True) + glob.glob("**/stack*.yml", recursive=True)
+    for compose_file in sorted(files):
+        with open(compose_file, encoding="utf-8") as f:
+            try:
+                data = yaml.safe_load(f)
+            except yaml.YAMLError:
+                continue  # find_images() already reported it
+        for service in (data or {}).get("services", {}).values():
+            for name, value in service_environment(service).items():
+                if name in names and (compose_file, name, value) not in found:
+                    found.append((compose_file, name, value))
+    return found
+
+
+def github_api(path):
+    headers = {"Accept": "application/vnd.github+json"}
+    if os.environ.get("GITHUB_TOKEN"):
+        headers["Authorization"] = f"Bearer {os.environ['GITHUB_TOKEN']}"
+    data, _ = _get(f"https://api.github.com/{path}", headers)
+    return data
+
+
+def check_config_refs(refs, config, only=None, image_filter=None):
+    """Return (changes, rows) for the pinned configuration commits, as check() does for images.
+
+    A pin moves only to a head it is an ancestor of (`compare` says "ahead"): never back, and
+    never across a rewritten branch, which a person has to look at."""
+    changes, rows = [], []
+    if only == "external":
+        return changes, rows
+    for compose_file, name, value in refs:
+        settings = config["config_refs"][name]
+        repo = settings["repo"]
+        repo_name = repo.rsplit("/", 1)[-1]
+        if image_filter and image_filter not in (name, repo, repo_name):
+            continue
+        if name in config["ignore"]:
+            rows.append((compose_file, name, value, "ignored (config)"))
+            continue
+        if not COMMIT_RE.match(value):
+            rows.append((compose_file, name, value, "skipped: not a full commit id"))
+            continue
+        branch = settings.get("branch", "main")
+        try:
+            head = github_api(f"repos/{repo}/commits/{urllib.parse.quote(branch, safe='')}")["sha"]
+            status = "identical" if head == value else github_api(
+                f"repos/{repo}/compare/{value}...{head}"
+            )["status"]
+        except (OSError, KeyError, ValueError) as e:
+            warn(f"{name}: could not read {repo}@{branch}: {e}")
+            rows.append((compose_file, name, value, "error reading the repository"))
+            continue
+        if status == "identical":
+            rows.append((compose_file, name, value, "up to date"))
+            continue
+        if status != "ahead":
+            warn(f"{name}: {repo}@{branch} is {status} of {value[:12]} - not moved, check it by hand")
+            rows.append((compose_file, name, value, f"skipped: {branch} is {status}"))
+            continue
+        changes.append({
+            "file": compose_file,
+            "name": name,
+            "repo": repo_name,
+            "old": value,
+            "new": head,
+            "kind": "internal",
+            "update_type": "patch",
+            "notes_url": f"https://github.com/{repo}/compare/{value}...{head}",
+            "config_ref": True,
+        })
+        rows.append((compose_file, name, value, f"→ {head} ({branch}, commit)"))
+    return changes, rows
+
+
 # -------------------------------------------------------------------------- apply
 
 
@@ -329,14 +426,29 @@ def replace_image(text, old_image, new_image):
     return pattern.subn(lambda m: f"{m[1]}{new_image}{m[2]}", text)
 
 
+def replace_env(text, name, old, new):
+    """Swap one environment value (`- NAME=old` or `NAME: old`), keeping quotes and comments."""
+    pattern = re.compile(
+        r"^(\s*(?:-\s*)?[\"']?" + re.escape(name) + r"(?:=|:\s*[\"']?))" + re.escape(old)
+        + r"([\"']?\s*(?:#.*)?)$",
+        re.MULTILINE,
+    )
+    return pattern.subn(lambda m: f"{m[1]}{new}{m[2]}", text)
+
+
 def apply_change(change):
     with open(change["file"], newline="", encoding="utf-8") as f:
         text = f.read()
-    text, count = replace_image(
-        text, f"{change['name']}:{change['old']}", f"{change['name']}:{change['new']}"
-    )
+    if change.get("config_ref"):
+        text, count = replace_env(text, change["name"], change["old"], change["new"])
+        what = f"{change['name']}={change['old']}"
+    else:
+        text, count = replace_image(
+            text, f"{change['name']}:{change['old']}", f"{change['name']}:{change['new']}"
+        )
+        what = f"image line for {change['name']}:{change['old']}"
     if not count:
-        raise RuntimeError(f"{change['file']}: could not find image line for {change['name']}:{change['old']}")
+        raise RuntimeError(f"{change['file']}: could not find {what}")
     with open(change["file"], "w", newline="", encoding="utf-8") as f:
         f.write(text)
 
@@ -354,10 +466,15 @@ def load_holds():
 def load_config():
     holds = load_holds()
     if not os.path.exists(CONFIG_PATH):
-        return {"ignore": [], "images": {}, "holds": holds}
+        return {"ignore": [], "images": {}, "config_refs": {}, "holds": holds}
     with open(CONFIG_PATH, encoding="utf-8") as f:
         data = yaml.safe_load(f) or {}
-    return {"ignore": data.get("ignore") or [], "images": data.get("images") or {}, "holds": holds}
+    return {
+        "ignore": data.get("ignore") or [],
+        "images": data.get("images") or {},
+        "config_refs": data.get("config_refs") or {},
+        "holds": holds,
+    }
 
 
 def warn(message):
@@ -450,6 +567,11 @@ def main(argv=None):
 
     config = load_config()
     changes, rows = check(find_images(), config, args.only, args.image)
+    if config["config_refs"]:
+        ref_changes, ref_rows = check_config_refs(
+            find_config_refs(config["config_refs"]), config, args.only, args.image
+        )
+        changes, rows = changes + ref_changes, rows + ref_rows
 
     for compose_file, name, tag, result in rows:
         print(f"{compose_file}: {name}:{tag} {result}")
