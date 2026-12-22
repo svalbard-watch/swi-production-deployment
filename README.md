@@ -406,6 +406,17 @@ An image pinned with `/hold` (see [PR commands](#pr-commands)) is listed in
 
 Locally, run `python update_versions.py --dry-run`. Tests: `pytest tests/`.
 
+### The map server's configuration
+
+`mapproxy-server` checks out `SWI_MAPPROXY_CONFIG_REF` of
+[swi-mapproxy-configuration](https://github.com/svalbard-watch/swi-mapproxy-configuration)
+(`mapproxy.yaml` and the layer metadata) when it starts, and does not start if it cannot. The
+value in `stack.yml` is a full commit id or a release tag, never a branch
+(`tests/test_stack_mapproxy_config.py`), so a configuration change goes through staging and
+pre-prod like an image bump. The updater does not bump it yet; the configuration repository has no
+releases. Until then, bump it by hand in a pull request to the staging branch, to the merge commit
+of the configuration change (`git ls-remote https://github.com/svalbard-watch/swi-mapproxy-configuration.git refs/heads/main`).
+
 ## Image vulnerability scan
 
 `.github/workflows/scan-deployed-images.yml` scans every image referenced by `stack.yml`
