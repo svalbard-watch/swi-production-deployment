@@ -289,6 +289,15 @@ else under the domain). The browsers' preload list also needs `SWI_HSTS_SECONDS`
 `31536000` (one year), both toggles on, and a submission at <https://hstspreload.org>. Taking a
 domain off that list takes months, so treat it as permanent.
 
+### The map server's pages
+
+MapProxy's HTML (the layer legends that QGIS users and the job checks open, and MapProxy's own
+pages) is served under `/mapserver/` on the app's host name. The `mapproxysandbox` middleware, on
+the four `mapproxy-*` routers, sends `Content-Security-Policy: sandbox allow-scripts;
+frame-ancestors 'self'`: such a page runs with an opaque origin, apart from the app, and only the
+app may frame it. Tiles, capabilities and the JSON legends the app reads are not rendered as
+pages, so the policy leaves them alone.
+
 ### Logs and how long they are kept
 
 The privacy policy (section 3.1) promises that the logs of the reverse proxy and the services
