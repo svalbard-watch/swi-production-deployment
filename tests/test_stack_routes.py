@@ -215,6 +215,11 @@ class RoutesTest(unittest.TestCase):
             with self.subTest(name):
                 self.assertEqual(set(routers[name]["middlewares"]) & set(cors), set())
 
+    def test_the_example_environment_allows_no_origin_wildcard(self):
+        example = (ROOT / ".env.example").read_text(encoding="utf-8")
+        value = re.search(r"^CORS_ALLOWED_ORIGINS=(.*)$", example, re.MULTILINE).group(1)
+        self.assertNotIn("*", value)
+
     def test_institution_routes_match_nobody_until_a_rule_is_set(self):
         routers, _ = public_routers()
         self.assertTrue(routers["frontend-inst"]["rule"].endswith("&& (ClientIP(`192.0.2.1`))"))
