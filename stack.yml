@@ -197,7 +197,7 @@ services:
       # server checks out at start-up: a commit or a tag, never a branch, so a configuration
       # change reaches production through staging and pre-prod like an image bump. Read by
       # swi-mapproxy images with svalbard-watch/swi-mapproxy#35; older ones ignore it.
-      - SWI_MAPPROXY_CONFIG_REF=aec3c62e93e2667084030a68bbfb23bd92f84874
+      - SWI_MAPPROXY_CONFIG_REF=9584d00afac63fac483a904a1a94685958515b60
       - MAPPROXY_REDIS_HOST=redis
       - MAPPROXY_REDIS_PORT=6379
       - MAPPROXY_REDIS_USERNAME=default
