@@ -34,7 +34,7 @@ def expand(value, env):
             return env[name]
         return argument if operator in (":-", "-") else ""
 
-    pattern = r"\$\$|\$\{(?P<name>\w+)(?:(?P<operator>:-|-|:\?|\?)(?P<argument>(?:\$\$|[^}])*))?\}"
+    pattern = r"\$\$|\$\{(?P<name>\w+)(?:(?P<operator>:-|-|:\?|\?)(?P<argument>[^}]*))?\}"
     return re.sub(pattern, replace, value)
 
 
