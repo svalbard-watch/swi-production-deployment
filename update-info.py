@@ -12,8 +12,8 @@ BUMP_ORDER = {"patch": 0, "minor": 1, "major": 2}
 
 
 def extract_versions_from_compose():
-    # Find all compose files
-    compose_files = glob.glob("**/[cd]ompose*.yml", recursive=True)
+    # Find all compose and stack files
+    compose_files = glob.glob("**/[cd]ompose*.yml", recursive=True) + glob.glob("**/stack*.yml", recursive=True)
     versions = {}
 
     for compose_file in compose_files:
@@ -27,7 +27,7 @@ def extract_versions_from_compose():
                     if "image" in service:
                         image = service["image"]
                         if isinstance(image, str) and image.startswith(
-                            "ghcr.io/unis-svalbard-weather-information/"
+                            "ghcr.io/svalbard-watch/"
                         ):
                             repo = image.split("/")[-1].split(":")[0]
                             version = image.split(":")[-1] if ":" in image else "latest"
@@ -123,20 +123,20 @@ def load_baseline():
 
 def write_baseline(version_data):
     """Snapshot the current release version + component versions as the baseline for a
-    new release cycle. Called once when a release/X.Y.Z branch is cut."""
+    new release cycle. Called once when a release/X.Y.Z branch is cut. After an alpha or
+    beta, it also says so: the cycle then still leads to that same X.Y.Z."""
+    baseline = {
+        "release": version_data["release"],
+        "components": {
+            repo: data["version"]
+            for repo, data in version_data["components"].items()
+        },
+    }
+    if version_data.get("prerelease_type"):
+        baseline["prerelease"] = True
     Path("info").mkdir(exist_ok=True)
     with open(BASELINE_PATH, "w") as f:
-        json.dump(
-            {
-                "release": version_data["release"],
-                "components": {
-                    repo: data["version"]
-                    for repo, data in version_data["components"].items()
-                },
-            },
-            f,
-            indent=2,
-        )
+        json.dump(baseline, f, indent=2)
 
 
 def compute_release_bump(new_components, current_release):
@@ -158,6 +158,8 @@ def compute_release_bump(new_components, current_release):
 
     if highest is None:
         return None
+    if baseline.get("prerelease"):
+        return baseline["release"]  # X.Y.Z-alphaN shipped: X.Y.Z itself is still to come
     return bump_release_version(baseline["release"], highest)
 
 
@@ -182,7 +184,7 @@ def update_version_json(versions):
     # Update or add components
     for repo, version in versions.items():
         new_comp[repo] = {
-            "url": f"https://github.com/UNIS-Svalbard-Weather-Information/{repo}",
+            "url": f"https://github.com/svalbard-watch/{repo}",
             "version": version,
         }
 

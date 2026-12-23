@@ -6,6 +6,10 @@
       several /ignore lines: each is applied or refused on its own.
   /name <release name>
       Set release_name in info/version.json.
+  /alpha, /beta, /stable
+      Mark the cycle as alpha or beta (prerelease_type in info/version.json, numbered after the
+      release tags that exist), or clear it. promote-to-preprod.yml and release-flow.yml compose
+      the qualifier into the tag (X.Y.Z-alphaN, X.Y.Z-alphaN-rc1).
   /add-ref
   ```bibtex
   @misc{key, title = {...}, ...}
@@ -24,6 +28,7 @@ in through the COMMENT_BODY environment variable and is never executed.
   pr_commands.py parse                         print {"command": ...} as JSON
   pr_commands.py ignore ACKS_JSON STACK_YML    add an acknowledgement (env ACK_USER)
   pr_commands.py name VERSION_JSON             set the release name
+  pr_commands.py prerelease VERSION_JSON TAGS  set or clear the alpha/beta qualifier (TAGS: one release tag per line)
   pr_commands.py add-ref REFERENCES_JSON       add the BibTeX reference
   pr_commands.py hold STACK_YML HOLDS_JSON     pin the image and record the hold (env ACK_USER)
   pr_commands.py unhold HOLDS_JSON             remove the hold
@@ -48,7 +53,8 @@ from scan_images import IMAGE_LINE, list_images, repository  # noqa: E402
 DEFAULT_ACK_DAYS = 14
 MAX_ACK_DAYS = 90
 MAX_NAME = 60
-COMMANDS = ("/ignore", "/name", "/add-ref", "/hold", "/unhold")
+PRERELEASE_TYPES = ("alpha", "beta", "stable")
+COMMANDS = ("/ignore", "/name", "/add-ref", "/hold", "/unhold", *(f"/{t}" for t in PRERELEASE_TYPES))
 IGNORE = re.compile(
     r"^/ignore\s+(?P<image>\S+)\s+(?P<vuln>\S+)\s+(?P<reason>.+?)"
     r"(?:\s+until\s+(?P<until>\d{4}-\d{2}-\d{2}))?\s*$"
@@ -140,6 +146,41 @@ def set_tag(stack_text, repo, tag):
     return "".join(lines), old_tags
 
 
+SERVICES_KEY = re.compile(r"^services:\s*(?:#.*)?$")
+TOP_LEVEL = re.compile(r"^[^\s#]")
+KEY_ONLY = re.compile(r"^(?P<indent> +)(?P<name>[^\s:#][^:#]*?)\s*:\s*(?:#.*)?$")
+
+
+def set_service_tag(stack_text, service, tag):
+    """The stack text with only the image line of one service pinned at `tag` (quotes and
+    comments kept), and the image it had, or None if the service has no plain image line.
+    Other services that use the same image keep their tag (rollback.py rolls back one
+    service, /hold pins an image everywhere)."""
+    lines = stack_text.splitlines(keepends=True)
+    in_services, service_indent, current, old = False, None, None, None
+    for index, line in enumerate(lines):
+        bare = line.rstrip("\r\n")
+        if SERVICES_KEY.match(bare):
+            in_services = True
+            continue
+        if TOP_LEVEL.match(bare):
+            in_services, current = False, None
+            continue
+        if not in_services:
+            continue
+        key = KEY_ONLY.match(bare)
+        if key and (service_indent is None or len(key["indent"]) <= service_indent):
+            service_indent, current = len(key["indent"]), key["name"].strip("\"'")
+            continue
+        match = IMAGE_LINE.match(bare)
+        if current == service and old is None and match and "@" not in match["image"]:
+            raw = match["image"]
+            quote = raw[0] if raw[0] in "\"'" else ""
+            old = raw.strip("\"'")
+            lines[index] = line[: match.start("image")] + f"{quote}{repository(old)}:{tag}{quote}" + line[match.end("image") :]
+    return "".join(lines), old
+
+
 def read_holds(holds_path):
     path = Path(holds_path)
     return json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
@@ -189,21 +230,57 @@ def unhold(holds_path, line):
 # ---- /name -----------------------------------------------------------------------------
 
 
+def read_version(version_path):
+    """info/version.json as (data, raw text): the raw text tells write_version the line endings."""
+    raw = Path(version_path).read_bytes().decode("utf-8")
+    return json.loads(raw), raw
+
+
+def write_version(version_path, data, raw):
+    """Write info/version.json back with the line endings and final newline it had."""
+    newline = "\r\n" if "\r\n" in raw else "\n"
+    text = json.dumps(data, indent=2, ensure_ascii=False)
+    tail = newline if raw.endswith("\n") else ""
+    Path(version_path).write_bytes((text.replace("\n", newline) + tail).encode("utf-8"))
+
+
 def set_release_name(version_path, line):
     name = line[len("/name"):].strip()
     if not name:
         raise CommandError("Usage: `/name <release name>`.")
     if len(name) > MAX_NAME or not name.isprintable():
         raise CommandError(f"The release name must be printable text of at most {MAX_NAME} characters.")
-    raw = Path(version_path).read_bytes().decode("utf-8")
-    newline = "\r\n" if "\r\n" in raw else "\n"
-    data = json.loads(raw)
+    data, raw = read_version(version_path)
     old = data.get("release_name")
     data["release_name"] = name
-    text = json.dumps(data, indent=2, ensure_ascii=False)
-    tail = newline if raw.endswith("\n") else ""
-    Path(version_path).write_bytes((text.replace("\n", newline) + tail).encode("utf-8"))
+    write_version(version_path, data, raw)
     return old, name
+
+
+# ---- /alpha, /beta and /stable ---------------------------------------------------------
+
+
+def set_prerelease_type(version_path, tags_path, line):
+    """Mark the cycle as alpha or beta (the next number free in the release tags), or clear it.
+    Only prerelease_type changes: `release` stays pure X.Y.Z, which the staging cut and the
+    baseline bump depend on. Returns (release, new qualifier or None)."""
+    command, _, extra = line.partition(" ")
+    kind = command.lstrip("/")
+    if kind not in PRERELEASE_TYPES:
+        raise CommandError("Usage: `/alpha`, `/beta` or `/stable`.")
+    if extra.strip():
+        raise CommandError(f"Usage: `{command}`, without anything after it.")
+    data, raw = read_version(version_path)
+    release = data["release"]
+    if kind == "stable":
+        qualifier = None
+    else:
+        taken = re.compile(rf"^{re.escape(release)}-{kind}(\d+)$")
+        tags = Path(tags_path).read_text(encoding="utf-8").split()
+        qualifier = f"{kind}{max((int(m[1]) for m in map(taken.match, tags) if m), default=0) + 1}"
+    data["prerelease_type"] = qualifier
+    write_version(version_path, data, raw)
+    return release, qualifier
 
 
 # ---- /add-ref --------------------------------------------------------------------------
@@ -366,6 +443,13 @@ def main(argv):
         if len(argv) == 3 and argv[1] == "name" and command == "/name":
             old, new = set_release_name(argv[2], line)
             print(f"Release name set to **{new}** (was {old!r}).")
+            return 0
+        if len(argv) == 4 and argv[1] == "prerelease" and command and command[1:] in PRERELEASE_TYPES:
+            release, qualifier = set_prerelease_type(argv[2], argv[3], line)
+            if qualifier:
+                print(f"Set to `{release}-{qualifier}`.")
+            else:
+                print("Cleared - this cycle will ship as a stable release.")
             return 0
         if len(argv) == 4 and argv[1] == "hold" and command == "/hold":
             image, old, new = hold(argv[2], argv[3], line, os.environ["ACK_USER"], datetime.date.today())

@@ -19,7 +19,9 @@
 					22
 				]
 			]
-		}
+		},
+		"license": "CC BY 4.0",
+		"license-URL": "https://creativecommons.org/licenses/by/4.0/"
 	},
 	{
 		"id": "http://zotero.org/groups/6372852/items/JDX942DG",
@@ -40,7 +42,9 @@
 					"2024"
 				]
 			]
-		}
+		},
+		"license": "NLOD 2.0",
+		"license-URL": "https://data.norge.no/nlod/en/2.0"
 	},
 	{
 		"id": "http://zotero.org/groups/6372852/items/BSSZ8BER",
@@ -61,7 +65,9 @@
 					"2023"
 				]
 			]
-		}
+		},
+		"license": "NLOD 2.0",
+		"license-URL": "https://data.norge.no/nlod/en/2.0"
 	},
 	{
 		"id": "http://zotero.org/groups/6372852/items/UUFLSNMB",
@@ -101,7 +107,9 @@
 			{
 				"literal": "Eirin Walstad Ristesund"
 			}
-		]
+		],
+		"license": "CC BY 4.0",
+		"license-URL": "https://creativecommons.org/licenses/by/4.0/"
 	},
 	{
 		"id": "http://zotero.org/groups/6372852/items/Q99NWVE4",
@@ -137,7 +145,9 @@
 					"2023"
 				]
 			]
-		}
+		},
+		"license": "CC BY 4.0",
+		"license-URL": "https://creativecommons.org/licenses/by/4.0/"
 	},
 	{
 		"id": "http://zotero.org/groups/6372852/items/ZGVLJDH7",
@@ -150,7 +160,9 @@
 			{
 				"literal": "Norwegian Meteorological Institute (MET Norway)"
 			}
-		]
+		],
+		"license": "CC BY 4.0",
+		"license-URL": "https://creativecommons.org/licenses/by/4.0/"
 	},
 	{
 		"id": "http://zotero.org/groups/6372852/items/LEY7W62V",
@@ -163,7 +175,9 @@
 			{
 				"literal": "Holfuy"
 			}
-		]
+		],
+		"license": "Holfuy API terms",
+		"license-URL": "https://holfuy.com/en/terms#API"
 	},
 	{
 		"id": "http://zotero.org/groups/6372852/items/J7BWQ5XJ",
@@ -183,7 +197,9 @@
 					"2025"
 				]
 			]
-		}
+		},
+		"license": "NLOD 2.0",
+		"license-URL": "https://data.norge.no/nlod/en/2.0"
 	},
 	{
 		"id": "http://zotero.org/groups/6372852/items/25AKPQD9",
@@ -203,7 +219,9 @@
 					"2025"
 				]
 			]
-		}
+		},
+		"license": "NLOD 2.0",
+		"license-URL": "https://data.norge.no/nlod/en/2.0"
 	},
 	{
 		"id": "http://zotero.org/groups/6372852/items/XFHF59QT",
@@ -223,7 +241,9 @@
 					"2014"
 				]
 			]
-		}
+		},
+		"license": "CC BY 4.0",
+		"license-URL": "https://creativecommons.org/licenses/by/4.0/"
 	},
 	{
 		"id": "http://zotero.org/groups/6372852/items/2F3ZRFA5",
@@ -242,7 +262,9 @@
 					"2024"
 				]
 			]
-		}
+		},
+		"license": "NLOD 2.0",
+		"license-URL": "https://data.norge.no/nlod/en/2.0"
 	},
 	{
 		"id": "http://zotero.org/groups/6372852/items/LDRSLELX",
@@ -291,7 +313,9 @@
 					"2023"
 				]
 			]
-		}
+		},
+		"license": "Esri terms of use",
+		"license-URL": "https://www.esri.com/en-us/legal/terms/full-master-agreement"
 	},
 	{
 		"id": "http://zotero.org/groups/6372852/items/3BDTNS62",
@@ -310,7 +334,9 @@
 					"2023"
 				]
 			]
-		}
+		},
+		"license": "CC BY 4.0",
+		"license-URL": "https://creativecommons.org/licenses/by/4.0/"
 	},
 	{
 		"id": "http://zotero.org/groups/6372852/items/W8M44WAZ",
@@ -329,7 +355,9 @@
 					"2023"
 				]
 			]
-		}
+		},
+		"license": "CC BY 4.0",
+		"license-URL": "https://creativecommons.org/licenses/by/4.0/"
 	},
 	{
 		"id": "http://zotero.org/groups/6372852/items/LK9GSLG3",
@@ -367,7 +395,9 @@
 					"2025"
 				]
 			]
-		}
+		},
+		"license": "CC BY 4.0",
+		"license-URL": "https://creativecommons.org/licenses/by/4.0/"
 	},
 	{
 		"id": "http://zotero.org/groups/6372852/items/GG8DUW5S",
@@ -396,6 +426,83 @@
 					"2025"
 				]
 			]
-		}
+		},
+		"license": "CC BY 4.0",
+		"license-URL": "https://creativecommons.org/licenses/by/4.0/"
+	},
+	{
+		"id": "swi:kartverket-sjokartraster",
+		"type": "document",
+		"note": "map-layer",
+		"publisher": "Kartverket",
+		"title": "Sjøkartraster (nautical chart)",
+		"URL": "https://www.kartverket.no/",
+		"author": [
+			{
+				"literal": "Kartverket"
+			}
+		],
+		"license": "CC BY 4.0",
+		"license-URL": "https://creativecommons.org/licenses/by/4.0/"
+	},
+	{
+		"id": "swi:npi-place-names",
+		"type": "document",
+		"note": "map-layer",
+		"publisher": "Norwegian Polar Institute",
+		"title": "Svalbard place names API",
+		"URL": "https://api.npolar.no/placename",
+		"author": [
+			{
+				"literal": "Norwegian Polar Institute"
+			}
+		],
+		"license": "CC BY 4.0",
+		"license-URL": "https://creativecommons.org/licenses/by/4.0/"
+	},
+	{
+		"id": "swi:arome-arctic",
+		"type": "document",
+		"note": "map-layer",
+		"publisher": "Norwegian Meteorological Institute",
+		"title": "AROME-Arctic weather forecasts",
+		"URL": "https://api.met.no/doc/License",
+		"author": [
+			{
+				"literal": "Norwegian Meteorological Institute"
+			}
+		],
+		"license": "CC BY 4.0",
+		"license-URL": "https://creativecommons.org/licenses/by/4.0/"
+	},
+	{
+		"id": "swi:permameteocommunity",
+		"type": "document",
+		"note": "weather-observations",
+		"publisher": "The University Centre in Svalbard",
+		"title": "PermaMeteoCommunity weather observations",
+		"URL": "https://www.unis.no/project/permameteocommunity/",
+		"author": [
+			{
+				"literal": "The University Centre in Svalbard"
+			}
+		],
+		"license": "CC BY 4.0",
+		"license-URL": "https://creativecommons.org/licenses/by/4.0/"
+	},
+	{
+		"id": "swi:varsom-regobs",
+		"type": "document",
+		"note": "map-layer",
+		"publisher": "NVE",
+		"title": "Varsom Regobs observations",
+		"URL": "https://www.regobs.no/",
+		"author": [
+			{
+				"literal": "NVE"
+			}
+		],
+		"license": "NLOD 2.0",
+		"license-URL": "https://data.norge.no/nlod/en/2.0"
 	}
 ]
