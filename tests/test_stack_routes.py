@@ -8,6 +8,7 @@ import yaml
 
 ROOT = Path(__file__).resolve().parent.parent
 HOST = "swi.example.org"
+ENV_NAME = "test"
 
 # router: (limit class, has an in-flight cap, asks for the staging password)
 ROUTERS = {
@@ -37,29 +38,123 @@ def expand(value, env):
     return re.sub(pattern, replace, value)
 
 
-def traefik(env=None):
-    """Routers and middlewares of the stack, with the variables of `env` filled in."""
-    env = {"SWI_FRONTEND_HOST": HOST, **(env or {})}
+def labels(env):
+    """Every Traefik label of the stack, as (kind, name, option, value)."""
     stack = yaml.safe_load((ROOT / "stack.yml").read_text(encoding="utf-8"))
-    routers, middlewares = {}, {}
     for service in stack["services"].values():
         for label in (service.get("deploy") or {}).get("labels", []):
             key, value = expand(label, env).split("=", 1)
             parts = key.split(".", 4)
-            if parts[:2] != ["traefik", "http"]:
-                continue
-            target = {"routers": routers, "middlewares": middlewares}.get(parts[2])
-            if target is not None:
-                target.setdefault(parts[3], {})[parts[4]] = value
+            if parts[:2] == ["traefik", "http"]:
+                yield (*parts[2:], value)
+
+
+def traefik(env=None):
+    """Routers and middlewares of the stack, with the variables of `env` filled in, and named
+    without the environment's prefix (test_every_name_starts_with_the_environment checks it)."""
+
+    def bare(name):
+        return name.removeprefix(f"{ENV_NAME}-")
+
+    routers, middlewares = {}, {}
+    for kind, name, option, value in labels(
+        {"SWI_FRONTEND_HOST": HOST, "SWI_ENV_NAME": ENV_NAME, **(env or {})}
+    ):
+        target = {"routers": routers, "middlewares": middlewares}.get(kind)
+        if target is not None:
+            target.setdefault(bare(name), {})[option] = value
     for router in routers.values():
-        router["middlewares"] = router["middlewares"].split(",")
+        router["middlewares"] = [bare(name) for name in router["middlewares"].split(",")]
+        if "service" in router:
+            router["service"] = bare(router["service"])
     return routers, middlewares
 
 
 def public_routers(env=None):
     routers, middlewares = traefik(env)
     routers.pop("swi-deny")
+    routers.pop("landing")  # AccessTest
     return routers, middlewares
+
+
+class EnvironmentsTest(unittest.TestCase):
+    """Production and pre-prod share one Traefik and one dokploy-network."""
+
+    def test_every_name_starts_with_the_environment(self):
+        env = {"SWI_FRONTEND_HOST": HOST, "SWI_ENV_NAME": ENV_NAME}
+        for kind, name, option, value in labels(env):
+            with self.subTest(kind=kind, name=name, option=option):
+                self.assertIn(kind, ("routers", "middlewares", "services"))
+                self.assertTrue(name.startswith(f"{ENV_NAME}-"))
+                if kind == "routers" and option in ("service", "middlewares"):
+                    for reference in value.split(","):
+                        self.assertTrue(reference.startswith(f"{ENV_NAME}-"), reference)
+
+    def test_a_deploy_without_an_environment_name_is_refused(self):
+        text = (ROOT / "stack.yml").read_text(encoding="utf-8")
+        required = [line for line in text.splitlines() if "${SWI_ENV_NAME:?" in line]
+        self.assertEqual(len(required), 1)
+        # Docker only reports the last variable of a value, so this one must be alone.
+        self.assertEqual(required[0].count("${"), 1)
+
+    def test_the_frontend_calls_its_own_backends(self):
+        """A service on dokploy-network answers to its name for the other stack too, so the
+        frontend must use an alias of this stack's internal network."""
+        services = yaml.safe_load((ROOT / "stack.yml").read_text(encoding="utf-8"))["services"]
+        private = {name for name, service in services.items()
+                   if "dokploy-network" not in service["networks"]}
+        for name, service in services.items():
+            networks = service["networks"]
+            if name not in private and isinstance(networks, dict):
+                private.update((networks.get("internal") or {}).get("aliases", []))
+                self.assertFalse((networks["dokploy-network"] or {}).get("aliases"), name)
+        backends = [line for line in services["frontend"]["environment"]
+                    if line.startswith("NUXT_BACKEND_") and "http://" in line]
+        self.assertEqual(len(backends), 5)
+        for line in backends:
+            with self.subTest(line):
+                self.assertIn(re.search(r"http://([\w-]+)", line).group(1), private)
+
+
+class AccessTest(unittest.TestCase):
+    """SWI_ACCESS_RULE: who reaches the app before the launch."""
+
+    def test_everyone_reaches_the_app_until_a_rule_is_set(self):
+        routers, _ = public_routers()
+        for name, router in routers.items():
+            with self.subTest(name):
+                self.assertIn(f"Host(`{HOST}`) && (PathPrefix(`/`))", router["rule"])
+
+    def test_the_rule_guards_every_route_of_the_app(self):
+        rule = "ClientIP(`198.51.100.7`) || ClientIP(`203.0.113.9`)"
+        routers, _ = public_routers({"SWI_ACCESS_RULE": rule})
+        self.assertEqual(len(routers), 2 * len(ROUTERS))
+        for name, router in routers.items():
+            with self.subTest(name):
+                self.assertTrue(router["rule"].startswith(f"Host(`{HOST}`) && ({rule})"))
+
+    def test_the_landing_page_takes_only_what_is_left(self):
+        for env in ({}, {"SWI_ACCESS_RULE": "ClientIP(`198.51.100.7`)", "SWI_AUTH_MIDDLEWARE": "swi-gate"}):
+            routers, _ = traefik(env)
+            landing = routers.pop("landing")
+            with self.subTest(env=env):
+                self.assertEqual(landing["rule"], f"Host(`{HOST}`)")
+                self.assertNotIn("swi-gate", landing["middlewares"])
+                self.assertIn("swi-sechdrs", landing["middlewares"])
+                self.assertIn("swi-ratelimit-app-direct", landing["middlewares"])
+                self.assertLess(
+                    int(landing["priority"]),
+                    min(int(router["priority"]) for router in routers.values()),
+                )
+
+    def test_github_learns_nothing_about_the_visitor(self):
+        services = yaml.safe_load((ROOT / "stack.yml").read_text(encoding="utf-8"))["services"]
+        config = services["landing-proxy"]["command"][-1]
+        self.assertIn("proxy_pass_request_headers off;", config)
+        self.assertIn("proxy_pass_request_body off;", config)
+        self.assertEqual(
+            re.findall(r"proxy_set_header (\S+)", config), ["Connection", "Host"]
+        )
 
 
 class RoutesTest(unittest.TestCase):

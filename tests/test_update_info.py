@@ -128,6 +128,15 @@ def test_release_bump_takes_the_highest_level(repo):
     assert ui.compute_release_bump(components(api="1.0.0", new_one="5.0.0"), "x") is None
 
 
+@pytest.mark.parametrize("version", ["1.0.1", "1.1.0", "2.0.0"])
+def test_the_cycle_after_an_alpha_leads_to_the_same_release(repo, version):
+    ui.write_baseline(
+        {"release": "3.0.0", "prerelease_type": "alpha1", "components": components(api="1.0.0")}
+    )
+    assert ui.compute_release_bump(components(api=version), "3.0.0") == "3.0.0"
+    assert ui.compute_release_bump(components(api="1.0.0"), "3.0.0") is None
+
+
 # --- version.json and the baseline ---------------------------------------------------
 
 

@@ -1,7 +1,7 @@
 {
   "release": "3.0.0",
   "release_name": "PleaseSuggestArticAnimalsNames",
-  "release_date": "2026-12-22",
+  "release_date": "2026-12-23",
   "prerelease_type": "alpha1",
   "components": {
     "swi-mapproxy": {

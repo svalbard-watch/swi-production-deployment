@@ -79,6 +79,8 @@ jobs:
         # health/CORS checks that are the actual point of this workflow.
         run: |
           cat > .env <<'EOF'
+          SWI_ENV_NAME=smoke
+          SWI_LANDING_ORIGIN=http://landing-origin
           CORS_ALLOWED_ORIGINS=https://svalbardwatch.example.com,https://staging.svalbardwatch.example.com
           SWI_MAPPROXY_REPLICAS=1
           SWI_TITILER_REPLICAS=1
@@ -166,7 +168,7 @@ jobs:
         run: |
           timeout=300
           elapsed=0
-          services="mapproxy-server met-public-api met-tilling-api titiler-cache esri-cache elevation_api frontend"
+          services="mapproxy-server met-public-api met-tilling-api titiler-cache esri-cache elevation_api frontend landing-proxy"
           while true; do
             unhealthy=""
             for s in $services; do
@@ -343,6 +345,55 @@ jobs:
 
           deploy
 
+      - name: Access rule check
+        # Before the launch, SWI_ACCESS_RULE lets a few addresses into the app and everyone else
+        # gets the countdown page. A stand-in for GitHub Pages serves the page here. The rule is
+        # passed to these deploys only, so the steps after this one run with an open app again.
+        run: |
+          set -euo pipefail
+          set -a; . ./.env; set +a
+          mkdir -p landing-origin/landing-assets
+          echo '<meta name="swi-landing">' > landing-origin/index.html
+          echo 'body{}' > landing-origin/landing-assets/landing.css
+          chmod -R a+rX landing-origin
+          docker run -d --name landing-origin --network dokploy-network \
+            -v "$PWD/landing-origin:/usr/share/nginx/html:ro" nginx:1.31-alpine-slim >/dev/null
+          deploy() {
+            env "$@" docker stack deploy --detach=true --with-registry-auth \
+              -c stack.yml -c .github/ci-override.yml swi >/dev/null
+          }
+          base=https://portal.localhost
+          code() { curl -k -s -o /dev/null -w '%{http_code}' "$base$1"; }
+          landing() { curl -k -s -D - -o /dev/null "$base$1" | tr -d '\r' | grep -ci '^x-swi-landing: 1' || true; }
+          wait_for() { # $1 = expected landing count, for every path
+            for path in / /api/health /tiles/openapi.json /oeapi/ /mapserver/ /esri/meta /_umami/api/send; do
+              for _ in $(seq 1 40); do
+                [ "$(landing "$path")" = "$1" ] && continue 2
+                sleep 3
+              done
+              echo "FAIL: $path: x-swi-landing seen $(landing "$path") times, expected $1"; exit 1
+            done
+          }
+
+          # The backticks are Traefik's rule syntax, not a command substitution.
+          # shellcheck disable=SC2016
+          deploy 'SWI_ACCESS_RULE=ClientIP(`192.0.2.1`)'
+          wait_for 1
+          curl -k -sS "$base/" | grep 'name="swi-landing"' >/dev/null || { echo "FAIL: / is not the countdown page"; exit 1; }
+          [ "$(code /landing-assets/landing.css)" = "200" ] || { echo "FAIL: the page's files"; exit 1; }
+          [ "$(code /api/health)" = "302" ] || { echo "FAIL: /api/health answers $(code /api/health), expected 302"; exit 1; }
+          echo "OK: an address that is not on the list only gets the countdown page"
+
+          # shellcheck disable=SC2016
+          deploy 'SWI_ACCESS_RULE=ClientIP(`0.0.0.0/0`) || ClientIP(`::/0`)'
+          wait_for 0
+          [ "$(code /api/health)" = "200" ] || { echo "FAIL: an allowed address does not reach the API"; exit 1; }
+          echo "OK: an address on the list gets the app"
+
+          deploy
+          wait_for 0
+          echo "OK: without a rule the app is open"
+
       - name: Staging auth check
         # Re-deploys the stack with the staging gate switched on and asserts every public host
         # demands the password (and accepts it). Runs after the CORS check on purpose: with auth
@@ -376,5 +427,6 @@ jobs:
         if: always()
         run: |
           docker stack rm swi || true
+          docker rm -f landing-origin || true
           docker compose -f traefik-testing/compose.yml down -v
           docker network rm dokploy-network || true

@@ -280,6 +280,10 @@ jobs:
           VERSION=$(jq -r '.release' info/version.json)
           IFS='.' read -r major minor patch <<< "$VERSION"
           NEW_VERSION="${major}.${minor}.$((patch + 1))"
+          # After X.Y.Z-alphaN or -betaN, X.Y.Z itself is still to come.
+          if [ -n "$(jq -r '.prerelease_type // empty' info/version.json)" ]; then
+            NEW_VERSION="$VERSION"
+          fi
           echo "new_version=$NEW_VERSION" >> "$GITHUB_OUTPUT"
 
       - name: Write the new cycle's baseline
