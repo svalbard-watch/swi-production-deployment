@@ -83,7 +83,7 @@ browser warning, since it's a local CA)
 ## 6. Verify CORS
 
 Each of these should return an `Access-Control-Allow-Origin` header reflecting
-`CORS_ALLOWED_ORIGINS` from `.env` (default `*`). mapproxy, `met-tilling-api` (titiller),
+`CORS_ALLOWED_ORIGINS` from `.env` (`https://example.com` in `.env.example`). mapproxy, `met-tilling-api` (titiller),
 and `elevation_api` enforce this via a Traefik middleware; `met-public-api` (metobs-backend)
 enforces it at the application level instead (see `stack.yml`'s top comment for why that
 one's intentionally different) — check it the same way, the header should still appear,
@@ -98,8 +98,16 @@ curl -k -I -H "Origin: https://example.com" https://portal.localhost/api/health
 
 Look for `access-control-allow-origin` in the response headers of each. A missing header on
 one route (and present on the others) usually means that service's Traefik CORS middleware
-label isn't applied to its router — check the `traefik.http.routers.<name>.middlewares=`
+label isn't applied to its router — check the `traefik.http.routers.${SWI_ENV_NAME}-<name>.middlewares=`
 label includes the `*cors` middleware for that service in `stack.yml`.
+
+A preflight shows what the Traefik CORS middlewares allow: only `GET,HEAD,OPTIONS`, and no
+`access-control-allow-credentials` header (the data is public and read-only):
+
+```bash
+curl -k -s -o /dev/null -D - -X OPTIONS -H "Origin: https://example.com" \
+  -H "Access-Control-Request-Method: GET" https://portal.localhost/tiles/
+```
 
 ## 7. Tear down
 

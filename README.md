@@ -100,7 +100,7 @@ docker swarm leave --force   # only if you ran `docker swarm init` just for this
 | map-service | `mapproxy-server`, `CRON_seaice_cache`, `CRON_avalanche_cache` | `swi-mapproxy`, `swi-mapcache-seaice`, `swi-avalanche-caching` |
 | met-service | `met-public-api`, `met-tilling-api`, `CRON_metobs_cache`, `CRON_AAforecast_cache` | `swi-metobs-backend`, `swi-titiller`, `swi-metobs-caching`, `swi-aromearctic-caching` |
 | elevation-service | `elevation_api` | `swi-elevationapi` |
-| frontend | `frontend` | `swi-frontend` |
+| frontend | `frontend`, `landing-proxy` | `swi-frontend`, `swi-landing` (GitHub Pages) |
 
 Plus a shared `redis` used by both mapproxy (tile cache) and met-public-api (response
 cache). Usage statistics go to Umami, a separate Dokploy app (`umani-production-deployment`):
@@ -146,6 +146,11 @@ container unhealthy.
 | `CRON_avalanche_cache` | daily | 300 | `SWI_CRON_AVALANCHE_MAX_SECONDS` |
 | `CRON_seaice_cache` | polled | 180 | `SWI_CRON_SEAICE_MAX_SECONDS` |
 
+Each job also calls a heartbeat URL after a successful run, so a monitoring service raises an alert
+when the runs stop, even if a failed run leaves the old data online: `SWI_METOBS_MONITORING_ENDPOINT`,
+`SWI_AAFORECAST_MONITORING_ENDPOINT`, `SWI_AVALANCHE_MONITORING_ENDPOINT` and
+`SWI_SEAICE_MONITORING_ENDPOINT`. Unset, the job runs without one.
+
 To see a stuck job: `docker service ps <stack>_CRON_metobs_cache` shows the replaced tasks, and
 `docker inspect` on the container shows the healthcheck message (for example "run active for 640s, longer
 than SWI_CRON_MAX_SECONDS=600").
@@ -157,11 +162,44 @@ the difference.
 
 | | Production | Staging |
 |---|---|---|
+| Name (required) | `SWI_ENV_NAME=prod` | `SWI_ENV_NAME=preprod` |
 | Replicas | defaults (3 / 3 / 3) | `SWI_MAPPROXY_REPLICAS=1`, `SWI_TITILER_REPLICAS=1` (metobs stays 3) |
 | Password | none (`SWI_AUTH_MIDDLEWARE` unset, no-op `swi-open`) | `SWI_AUTH_MIDDLEWARE=swi-gate` + `SWI_BASICAUTH_USERS` (HTTP basic auth on every public router) |
 
 Both serve everything on `SWI_FRONTEND_HOST`, split by path (see the top of `stack.yml`), so
 one DNS record per environment is enough and one basic-auth login covers the whole app.
+
+**On one server.** Production and staging share the server, its Traefik and `dokploy-network`:
+
+- `SWI_ENV_NAME` starts the name of every Traefik router, service and middleware
+  (`prod-frontend`, `preprod-frontend`). Traefik drops a router that two stacks define under one
+  name, so the two values must differ. Changing it on a running stack interrupts the routes for
+  a moment, until every service has its new labels.
+- On `dokploy-network`, a service name such as `met-public-api` can answer from either stack.
+  The frontend uses the `int-*` aliases instead, which exist only on its own `internal` network.
+
+### Before the launch: the countdown page
+
+`SWI_ACCESS_RULE` is a Traefik rule that decides who reaches the app. While it is set, only the
+matching addresses do. Everyone else gets the countdown page of
+[swi-landing](https://github.com/svalbard-watch/swi-landing), and every other path, APIs and
+tiles included, redirects to it:
+
+```sh
+SWI_ACCESS_RULE='ClientIP(`203.0.113.7`) || ClientIP(`198.51.100.20`)'
+```
+
+- **Launch:** remove the variable and redeploy. Open countdown pages switch to the app by
+  themselves. To close again, set it back and redeploy.
+- **Addresses** are entered only in Dokploy. Home addresses change without notice: whoever is
+  suddenly locked out needs their new address added.
+- **`landing-proxy`** (nginx) fetches the page from GitHub Pages, sends GitHub nothing about the
+  visitor, and keeps the page for 5 minutes, or longer if GitHub does not answer. A new version
+  of the page shows after up to 5 minutes.
+- **It fails closed:** if `landing-proxy` is down, visitors get an error, not the app.
+- It needs DNS only: behind Cloudflare's proxy, `ClientIP` sees Cloudflare's address, so nobody
+  reaches the app.
+- With `SWI_ACCESS_RULE` unset, `landing-proxy` runs but no visitor reaches it.
 
 ### Tile caching
 
@@ -289,6 +327,15 @@ else under the domain). The browsers' preload list also needs `SWI_HSTS_SECONDS`
 `31536000` (one year), both toggles on, and a submission at <https://hstspreload.org>. Taking a
 domain off that list takes months, so treat it as permanent.
 
+### The map server's pages
+
+MapProxy's HTML (the layer legends that QGIS users and the job checks open, and MapProxy's own
+pages) is served under `/mapserver/` on the app's host name. The `mapproxysandbox` middleware, on
+the four `mapproxy-*` routers, sends `Content-Security-Policy: sandbox allow-scripts;
+frame-ancestors 'self'`: such a page runs with an opaque origin, apart from the app, and only the
+app may frame it. Tiles, capabilities and the JSON legends the app reads are not rendered as
+pages, so the policy leaves them alone.
+
 ### Logs and how long they are kept
 
 The privacy policy (section 3.1) promises that the logs of the reverse proxy and the services
@@ -302,7 +349,7 @@ behind it are kept at most 30 days.
 
 Docker caps container logs by size, not age, so the 30 days rest on their content. Traefik
 reaches every service from its own address, so no container sees a visitor's address. The
-nginx access logs (`titiler-cache`, `esri-cache`, and `swi-elevationapi`'s image) record only
+nginx access logs (`titiler-cache`, `esri-cache`, `landing-proxy`, and `swi-elevationapi`'s image) record only
 time, method, path without query, status and timings. `tests/test_stack_logging.py` fails
 if a service loses its cap or an nginx log gains the address, user agent, referrer or query.
 
@@ -351,7 +398,9 @@ The backend's own README lists every variable and how it stays within GitHub's r
    changed on this one), creates a `release/X.Y.Z` branch as a pure historical
    marker (never touched again after creation), syncs `pre-prod` to match what just shipped,
    and cuts the next `staging/X.Y.Z+1` cycle - all with no manual steps beyond the two
-   promotion-PR merges.
+   promotion-PR merges. After an alpha or beta, the next cycle is `staging/X.Y.Z` again and
+   keeps that number whatever changes in it: `3.0.0-alpha1` is followed by `3.0.0` (or, with
+   `/alpha`, by `3.0.0-alpha2`).
 
 The bot work in these steps (opening the promotion PRs, the `[BOT] Update services version`
 commits, the new staging branch, the pre-prod sync after a release) is done by the
@@ -405,6 +454,22 @@ An image pinned with `/hold` (see [PR commands](#pr-commands)) is listed in
 `.github/image-holds.json` and left alone until `/unhold`.
 
 Locally, run `python update_versions.py --dry-run`. Tests: `pytest tests/`.
+
+### The map server's configuration
+
+`mapproxy-server` checks out `SWI_MAPPROXY_CONFIG_REF` of
+[swi-mapproxy-configuration](https://github.com/svalbard-watch/swi-mapproxy-configuration)
+(`mapproxy.yaml` and the layer metadata) when it starts, and does not start if it cannot. The
+value in `stack.yml` is a full commit id or a release tag, never a branch
+(`tests/test_stack_mapproxy_config.py`), so a configuration change goes through staging and
+pre-prod like an image bump.
+
+The updater bumps it (`config_refs` in `.github/version-updater.yml`): when `main` of the
+configuration repository is ahead of the pinned commit, it commits the new commit id to the
+staging branch with the image bumps, and the commit lists the compare link. It never moves the pin
+back, and it leaves it alone (with a warning in the run) if `main` was rewritten and no longer
+contains it. To hold a configuration version, add `SWI_MAPPROXY_CONFIG_REF` to `ignore` in
+that file.
 
 ## Image vulnerability scan
 

@@ -17,14 +17,25 @@
 #
 # CORS is enforced at the Traefik layer (accesscontrolalloworiginlist middleware) for
 # mapproxy-server, met-tilling-api and elevation_api, all of which have no CORS handling
-# of their own. met-public-api is the one exception: it already does CORS at the
+# of their own. The data is public and read-only, so these middlewares allow GET, HEAD and
+# OPTIONS without credentials: no other site can make a visitor's browser send cookies or
+# an Authorization header to them. met-public-api is the one exception: it already does CORS at the
 # application level (FastAPI CORSMiddleware, driven by its own CORS_ALLOWED_ORIGINS env
 # var) so it intentionally does NOT also get a Traefik CORS middleware here — stacking
 # both would produce duplicate/conflicting Access-Control-Allow-Origin headers.
 #
+# Two environments can share one server, one Traefik and dokploy-network:
+#   - SWI_ENV_NAME (prod, preprod, ...) starts the name of every Traefik router, service and
+#     middleware. Traefik drops a router that two stacks define under the same name.
+#   - Service names are also host names on dokploy-network, where both stacks answer to them.
+#     The frontend therefore calls its backends by their int-* aliases, which exist only on
+#     this stack's own `internal` network.
+#
 # Staging vs production is decided purely by environment variables (same file on both):
 #   - SWI_AUTH_MIDDLEWARE=swi-gate (+ SWI_BASICAUTH_USERS) puts HTTP basic auth in front of
 #     every public router. Unset (production) it falls back to the no-op swi-open.
+#   - SWI_ACCESS_RULE (a Traefik rule) decides who reaches the app. Unset: everyone. Whoever it
+#     leaves out gets the countdown page (landing-proxy), on every path.
 #   - SWI_EDGE=cloudflare accepts traffic from Cloudflare only (temporary use, attacks and
 #     traffic peaks). SWI_DENY_RULE blocks addresses or user agents.
 #   - SWI_{MAPPROXY,TITILER,METOBS,FRONTEND}_REPLICAS set the replica counts.
@@ -101,7 +112,7 @@ services:
   # MapProxy WMTS server, plus the sea-ice and avalanche cron caching jobs it depends on.
 
   mapproxy-server:
-    image: ghcr.io/svalbard-watch/swi-mapproxy:trixie-p3.13-mp8.1.1-0.0.28
+    image: ghcr.io/svalbard-watch/swi-mapproxy:trixie-p3.13-mp8.1.1-0.0.30
     logging: *swi-logging
     cap_drop: [ALL]
     volumes:
@@ -119,26 +130,26 @@ services:
           memory: 4G
       labels:
         - "traefik.enable=true"
-        - "traefik.http.routers.mapproxy-server.rule=Host(`${SWI_FRONTEND_HOST?Variable not set}`) && PathPrefix(`/mapserver/`)"
-        - "traefik.http.routers.mapproxy-server.entrypoints=websecure"
-        - "traefik.http.routers.mapproxy-server.tls=true"
-        - "traefik.http.routers.mapproxy-server.tls.certresolver=${TRAEFIK_CERT_RESOLVER-letsencrypt}"
-        - "traefik.http.services.mapproxy-server.loadbalancer.server.port=8080"
+        - "traefik.http.routers.${SWI_ENV_NAME}-mapproxy-server.rule=Host(`${SWI_FRONTEND_HOST?Variable not set}`) && (${SWI_ACCESS_RULE:-PathPrefix(`/`)}) && PathPrefix(`/mapserver/`)"
+        - "traefik.http.routers.${SWI_ENV_NAME}-mapproxy-server.entrypoints=websecure"
+        - "traefik.http.routers.${SWI_ENV_NAME}-mapproxy-server.tls=true"
+        - "traefik.http.routers.${SWI_ENV_NAME}-mapproxy-server.tls.certresolver=${TRAEFIK_CERT_RESOLVER-letsencrypt}"
+        - "traefik.http.services.${SWI_ENV_NAME}-mapproxy-server.loadbalancer.server.port=8080"
         - "traefik.docker.network=dokploy-network"
 
         # CORS middleware
-        - "traefik.http.middlewares.mapproxycors.headers.accesscontrolallowmethods=GET,POST,PUT,DELETE,OPTIONS"
-        - "traefik.http.middlewares.mapproxycors.headers.accesscontrolallowheaders=*"
-        - "traefik.http.middlewares.mapproxycors.headers.accesscontrolalloworiginlist=${CORS_ALLOWED_ORIGINS?Variable not set}"
-        - "traefik.http.middlewares.mapproxycors.headers.accesscontrolallowcredentials=true"
+        - "traefik.http.middlewares.${SWI_ENV_NAME}-mapproxycors.headers.accesscontrolallowmethods=GET,HEAD,OPTIONS"
+        - "traefik.http.middlewares.${SWI_ENV_NAME}-mapproxycors.headers.accesscontrolallowheaders=*"
+        - "traefik.http.middlewares.${SWI_ENV_NAME}-mapproxycors.headers.accesscontrolalloworiginlist=${CORS_ALLOWED_ORIGINS?Variable not set}"
+        - "traefik.http.middlewares.${SWI_ENV_NAME}-mapproxycors.headers.accesscontrolallowcredentials=false"
 
         # Cache lifetime of the tiles, legends and capabilities, except sea ice and avalanche
         # (see the revalidate router below), whose own headers must reach the browser.
-        - "traefik.http.middlewares.mapproxycache.headers.customresponseheaders.Cache-Control=public, max-age=60, s-maxage=60"
+        - "traefik.http.middlewares.${SWI_ENV_NAME}-mapproxycache.headers.customresponseheaders.Cache-Control=public, max-age=60, s-maxage=60"
 
         # Additional headers middleware
-        - "traefik.http.middlewares.mapproxyheaders.headers.customrequestheaders.X-Forwarded-Proto=http"
-        - "traefik.http.middlewares.mapproxyheaders.headers.customrequestheaders.X-Forwarded-Host=${SWI_FRONTEND_HOST?Variable not set}"
+        - "traefik.http.middlewares.${SWI_ENV_NAME}-mapproxyheaders.headers.customrequestheaders.X-Forwarded-Proto=http"
+        - "traefik.http.middlewares.${SWI_ENV_NAME}-mapproxyheaders.headers.customrequestheaders.X-Forwarded-Host=${SWI_FRONTEND_HOST?Variable not set}"
         # MapProxy itself unconditionally emits Access-Control-Allow-Origin: * on every
         # response (confirmed directly against the backend, bypassing Traefik) -
         # unrelated to mapproxy.yaml, it's MapProxy's own built-in default. Response
@@ -149,43 +160,51 @@ services:
         # backend's raw "*" through untouched, since mapproxycors only sets the header
         # on an actual match and never removes an existing one. An empty value here
         # removes the header entirely (Traefik's documented behavior for this option).
-        - "traefik.http.middlewares.mapproxyheaders.headers.customresponseheaders.Access-Control-Allow-Origin="
+        - "traefik.http.middlewares.${SWI_ENV_NAME}-mapproxyheaders.headers.customresponseheaders.Access-Control-Allow-Origin="
 
-        - "traefik.http.middlewares.mapserver-stripprefix.stripprefix.prefixes=/mapserver"
+        # MapProxy's HTML (the layer legends that QGIS users and the job checks open, and
+        # MapProxy's own pages) is served on the app's host name. The sandbox gives those pages
+        # an opaque origin, so a script in them cannot reach the app's storage or call its
+        # routes as the app. allow-scripts keeps the sea ice legend's update time working;
+        # frame-ancestors keeps them out of other sites' frames. Tiles, capabilities and JSON
+        # legends are fetched, not rendered, so the policy does not touch them.
+        - "traefik.http.middlewares.${SWI_ENV_NAME}-mapproxysandbox.headers.contentsecuritypolicy=sandbox allow-scripts; frame-ancestors 'self'"
+
+        - "traefik.http.middlewares.${SWI_ENV_NAME}-mapserver-stripprefix.stripprefix.prefixes=/mapserver"
 
         # Apply middlewares
-        - "traefik.http.routers.mapproxy-server.priority=20"
-        - "traefik.http.routers.mapproxy-server.middlewares=swi-source-${SWI_EDGE:-direct},mapproxycors,mapproxyheaders,swi-sechdrs,swi-ratelimit-tiles-${SWI_EDGE:-direct},${SWI_AUTH_MIDDLEWARE:-swi-open},mapproxycache,mapserver-stripprefix"
+        - "traefik.http.routers.${SWI_ENV_NAME}-mapproxy-server.priority=20"
+        - "traefik.http.routers.${SWI_ENV_NAME}-mapproxy-server.middlewares=${SWI_ENV_NAME}-swi-source-${SWI_EDGE:-direct},${SWI_ENV_NAME}-mapproxycors,${SWI_ENV_NAME}-mapproxyheaders,${SWI_ENV_NAME}-mapproxysandbox,${SWI_ENV_NAME}-swi-sechdrs,${SWI_ENV_NAME}-swi-ratelimit-tiles-${SWI_EDGE:-direct},${SWI_ENV_NAME}-${SWI_AUTH_MIDDLEWARE:-swi-open},${SWI_ENV_NAME}-mapproxycache,${SWI_ENV_NAME}-mapserver-stripprefix"
         # Institution networks: same route, higher limits.
-        - "traefik.http.routers.mapproxy-server-inst.rule=Host(`${SWI_FRONTEND_HOST?Variable not set}`) && PathPrefix(`/mapserver/`) && (${SWI_INSTITUTION_RULE:-ClientIP(`192.0.2.1`)})"
-        - "traefik.http.routers.mapproxy-server-inst.priority=21"
-        - "traefik.http.routers.mapproxy-server-inst.entrypoints=websecure"
-        - "traefik.http.routers.mapproxy-server-inst.tls=true"
-        - "traefik.http.routers.mapproxy-server-inst.tls.certresolver=${TRAEFIK_CERT_RESOLVER-letsencrypt}"
-        - "traefik.http.routers.mapproxy-server-inst.service=mapproxy-server"
-        - "traefik.http.routers.mapproxy-server-inst.middlewares=swi-source-${SWI_EDGE:-direct},mapproxycors,mapproxyheaders,swi-sechdrs,swi-ratelimit-inst-tiles,${SWI_AUTH_MIDDLEWARE:-swi-open},mapproxycache,mapserver-stripprefix"
+        - "traefik.http.routers.${SWI_ENV_NAME}-mapproxy-server-inst.rule=Host(`${SWI_FRONTEND_HOST?Variable not set}`) && (${SWI_ACCESS_RULE:-PathPrefix(`/`)}) && PathPrefix(`/mapserver/`) && (${SWI_INSTITUTION_RULE:-ClientIP(`192.0.2.1`)})"
+        - "traefik.http.routers.${SWI_ENV_NAME}-mapproxy-server-inst.priority=21"
+        - "traefik.http.routers.${SWI_ENV_NAME}-mapproxy-server-inst.entrypoints=websecure"
+        - "traefik.http.routers.${SWI_ENV_NAME}-mapproxy-server-inst.tls=true"
+        - "traefik.http.routers.${SWI_ENV_NAME}-mapproxy-server-inst.tls.certresolver=${TRAEFIK_CERT_RESOLVER-letsencrypt}"
+        - "traefik.http.routers.${SWI_ENV_NAME}-mapproxy-server-inst.service=${SWI_ENV_NAME}-mapproxy-server"
+        - "traefik.http.routers.${SWI_ENV_NAME}-mapproxy-server-inst.middlewares=${SWI_ENV_NAME}-swi-source-${SWI_EDGE:-direct},${SWI_ENV_NAME}-mapproxycors,${SWI_ENV_NAME}-mapproxyheaders,${SWI_ENV_NAME}-mapproxysandbox,${SWI_ENV_NAME}-swi-sechdrs,${SWI_ENV_NAME}-swi-ratelimit-inst-tiles,${SWI_ENV_NAME}-${SWI_AUTH_MIDDLEWARE:-swi-open},${SWI_ENV_NAME}-mapproxycache,${SWI_ENV_NAME}-mapserver-stripprefix"
 
         # Sea ice and avalanche tiles and legends change when their jobs run. MapProxy sends
         # "Cache-Control: no-cache" and an ETag for them, so browsers revalidate: the same chain
         # as above, without mapproxycache, which would overwrite it.
-        - "traefik.http.routers.mapproxy-revalidate.rule=Host(`${SWI_FRONTEND_HOST?Variable not set}`) && PathRegexp(`^/mapserver/(wmts|metadata)/(met_icechart|avalanche-forecast-[01])/`)"
-        - "traefik.http.routers.mapproxy-revalidate.priority=30"
-        - "traefik.http.routers.mapproxy-revalidate.entrypoints=websecure"
-        - "traefik.http.routers.mapproxy-revalidate.tls=true"
-        - "traefik.http.routers.mapproxy-revalidate.tls.certresolver=${TRAEFIK_CERT_RESOLVER-letsencrypt}"
-        - "traefik.http.routers.mapproxy-revalidate.service=mapproxy-server"
-        - "traefik.http.routers.mapproxy-revalidate.middlewares=swi-source-${SWI_EDGE:-direct},mapproxycors,mapproxyheaders,swi-sechdrs,swi-ratelimit-tiles-${SWI_EDGE:-direct},${SWI_AUTH_MIDDLEWARE:-swi-open},mapserver-stripprefix"
+        - "traefik.http.routers.${SWI_ENV_NAME}-mapproxy-revalidate.rule=Host(`${SWI_FRONTEND_HOST?Variable not set}`) && (${SWI_ACCESS_RULE:-PathPrefix(`/`)}) && PathRegexp(`^/mapserver/(wmts|metadata)/(met_icechart|avalanche-forecast-[01])/`)"
+        - "traefik.http.routers.${SWI_ENV_NAME}-mapproxy-revalidate.priority=30"
+        - "traefik.http.routers.${SWI_ENV_NAME}-mapproxy-revalidate.entrypoints=websecure"
+        - "traefik.http.routers.${SWI_ENV_NAME}-mapproxy-revalidate.tls=true"
+        - "traefik.http.routers.${SWI_ENV_NAME}-mapproxy-revalidate.tls.certresolver=${TRAEFIK_CERT_RESOLVER-letsencrypt}"
+        - "traefik.http.routers.${SWI_ENV_NAME}-mapproxy-revalidate.service=${SWI_ENV_NAME}-mapproxy-server"
+        - "traefik.http.routers.${SWI_ENV_NAME}-mapproxy-revalidate.middlewares=${SWI_ENV_NAME}-swi-source-${SWI_EDGE:-direct},${SWI_ENV_NAME}-mapproxycors,${SWI_ENV_NAME}-mapproxyheaders,${SWI_ENV_NAME}-mapproxysandbox,${SWI_ENV_NAME}-swi-sechdrs,${SWI_ENV_NAME}-swi-ratelimit-tiles-${SWI_EDGE:-direct},${SWI_ENV_NAME}-${SWI_AUTH_MIDDLEWARE:-swi-open},${SWI_ENV_NAME}-mapserver-stripprefix"
         # Institution networks: same route, higher limits.
-        - "traefik.http.routers.mapproxy-revalidate-inst.rule=Host(`${SWI_FRONTEND_HOST?Variable not set}`) && PathRegexp(`^/mapserver/(wmts|metadata)/(met_icechart|avalanche-forecast-[01])/`) && (${SWI_INSTITUTION_RULE:-ClientIP(`192.0.2.1`)})"
-        - "traefik.http.routers.mapproxy-revalidate-inst.priority=31"
-        - "traefik.http.routers.mapproxy-revalidate-inst.entrypoints=websecure"
-        - "traefik.http.routers.mapproxy-revalidate-inst.tls=true"
-        - "traefik.http.routers.mapproxy-revalidate-inst.tls.certresolver=${TRAEFIK_CERT_RESOLVER-letsencrypt}"
-        - "traefik.http.routers.mapproxy-revalidate-inst.service=mapproxy-server"
-        - "traefik.http.routers.mapproxy-revalidate-inst.middlewares=swi-source-${SWI_EDGE:-direct},mapproxycors,mapproxyheaders,swi-sechdrs,swi-ratelimit-inst-tiles,${SWI_AUTH_MIDDLEWARE:-swi-open},mapserver-stripprefix"
+        - "traefik.http.routers.${SWI_ENV_NAME}-mapproxy-revalidate-inst.rule=Host(`${SWI_FRONTEND_HOST?Variable not set}`) && (${SWI_ACCESS_RULE:-PathPrefix(`/`)}) && PathRegexp(`^/mapserver/(wmts|metadata)/(met_icechart|avalanche-forecast-[01])/`) && (${SWI_INSTITUTION_RULE:-ClientIP(`192.0.2.1`)})"
+        - "traefik.http.routers.${SWI_ENV_NAME}-mapproxy-revalidate-inst.priority=31"
+        - "traefik.http.routers.${SWI_ENV_NAME}-mapproxy-revalidate-inst.entrypoints=websecure"
+        - "traefik.http.routers.${SWI_ENV_NAME}-mapproxy-revalidate-inst.tls=true"
+        - "traefik.http.routers.${SWI_ENV_NAME}-mapproxy-revalidate-inst.tls.certresolver=${TRAEFIK_CERT_RESOLVER-letsencrypt}"
+        - "traefik.http.routers.${SWI_ENV_NAME}-mapproxy-revalidate-inst.service=${SWI_ENV_NAME}-mapproxy-server"
+        - "traefik.http.routers.${SWI_ENV_NAME}-mapproxy-revalidate-inst.middlewares=${SWI_ENV_NAME}-swi-source-${SWI_EDGE:-direct},${SWI_ENV_NAME}-mapproxycors,${SWI_ENV_NAME}-mapproxyheaders,${SWI_ENV_NAME}-mapproxysandbox,${SWI_ENV_NAME}-swi-sechdrs,${SWI_ENV_NAME}-swi-ratelimit-inst-tiles,${SWI_ENV_NAME}-${SWI_AUTH_MIDDLEWARE:-swi-open},${SWI_ENV_NAME}-mapserver-stripprefix"
 
         # Sticky Session
-        - "traefik.http.services.mapproxy-server.loadbalancer.sticky=true"
+        - "traefik.http.services.${SWI_ENV_NAME}-mapproxy-server.loadbalancer.sticky=true"
     healthcheck:
       test: ["CMD-SHELL", "/mapproxy/health-check.sh"]
       interval: 60s
@@ -193,13 +212,19 @@ services:
       retries: 3
       start_period: 60s
     environment:
+      # The version of swi-mapproxy-configuration (mapproxy.yaml and the layer metadata) the
+      # server checks out at start-up: a commit or a tag, never a branch, so a configuration
+      # change reaches production through staging and pre-prod like an image bump. Read by
+      # swi-mapproxy images with svalbard-watch/swi-mapproxy#35; older ones ignore it.
+      - SWI_MAPPROXY_CONFIG_REF=9584d00afac63fac483a904a1a94685958515b60
       - MAPPROXY_REDIS_HOST=redis
       - MAPPROXY_REDIS_PORT=6379
       - MAPPROXY_REDIS_USERNAME=default
       - MAPPROXY_REDIS_PASSWORD=${SWI_REDIS_PWD}
     networks:
-      - dokploy-network
-      - internal
+      dokploy-network: {}
+      internal:
+        aliases: [int-mapproxy]
 
   # The four CRON_* jobs are built on swi-cron-base: a Dokploy Schedule runs `run-cron` in the
   # container, one run at a time. A run longer than SWI_CRON_MAX_SECONDS makes the container
@@ -223,7 +248,7 @@ services:
       - internal
 
   CRON_avalanche_cache:
-    image: ghcr.io/svalbard-watch/swi-avalanche-caching:0.3.4
+    image: ghcr.io/svalbard-watch/swi-avalanche-caching:0.3.5
     logging: *swi-logging
     cap_drop: [ALL]
     deploy:
@@ -254,7 +279,7 @@ services:
     # merged. Once it merges and a new image is released, switch this healthcheck to
     # /ready so Swarm's start-first rolling update actually gates on real readiness
     # instead of bare liveness.
-    image: ghcr.io/svalbard-watch/swi-metobs-backend:3.6.5
+    image: ghcr.io/svalbard-watch/swi-metobs-backend:3.6.6
     logging: *swi-logging
     cap_drop: [ALL]
     read_only: true
@@ -277,29 +302,29 @@ services:
           memory: 4G
       labels:
         - "traefik.enable=true"
-        - "traefik.http.routers.metobs.rule=Host(`${SWI_FRONTEND_HOST?Variable not set}`) && (PathPrefix(`/api/v3/`) || PathPrefix(`/api/docs`) || Path(`/api/openapi.json`) || Path(`/api/health`))"
-        - "traefik.http.routers.metobs.entrypoints=websecure"
-        - "traefik.http.routers.metobs.tls=true"
-        - "traefik.http.routers.metobs.tls.certresolver=${TRAEFIK_CERT_RESOLVER-letsencrypt}"
-        - "traefik.http.services.metobs.loadbalancer.server.port=${SWI_METOBS_INTERNAL_PORT:-8085}"
+        - "traefik.http.routers.${SWI_ENV_NAME}-metobs.rule=Host(`${SWI_FRONTEND_HOST?Variable not set}`) && (${SWI_ACCESS_RULE:-PathPrefix(`/`)}) && (PathPrefix(`/api/v3/`) || PathPrefix(`/api/docs`) || Path(`/api/openapi.json`) || Path(`/api/health`))"
+        - "traefik.http.routers.${SWI_ENV_NAME}-metobs.entrypoints=websecure"
+        - "traefik.http.routers.${SWI_ENV_NAME}-metobs.tls=true"
+        - "traefik.http.routers.${SWI_ENV_NAME}-metobs.tls.certresolver=${TRAEFIK_CERT_RESOLVER-letsencrypt}"
+        - "traefik.http.services.${SWI_ENV_NAME}-metobs.loadbalancer.server.port=${SWI_METOBS_INTERNAL_PORT:-8085}"
         - "traefik.docker.network=dokploy-network"
 
         # Sticky Session
-        - "traefik.http.services.metobs.loadbalancer.sticky=true"
+        - "traefik.http.services.${SWI_ENV_NAME}-metobs.loadbalancer.sticky=true"
 
         # Middleware
-        - "traefik.http.middlewares.metobs-stripprefix.stripprefix.prefixes=/api"
+        - "traefik.http.middlewares.${SWI_ENV_NAME}-metobs-stripprefix.stripprefix.prefixes=/api"
 
-        - "traefik.http.routers.metobs.priority=20"
-        - "traefik.http.routers.metobs.middlewares=swi-source-${SWI_EDGE:-direct},swi-sechdrs,swi-ratelimit-api-${SWI_EDGE:-direct},swi-inflight-api-${SWI_EDGE:-direct},${SWI_AUTH_MIDDLEWARE:-swi-open},metobs-stripprefix"
+        - "traefik.http.routers.${SWI_ENV_NAME}-metobs.priority=20"
+        - "traefik.http.routers.${SWI_ENV_NAME}-metobs.middlewares=${SWI_ENV_NAME}-swi-source-${SWI_EDGE:-direct},${SWI_ENV_NAME}-swi-sechdrs,${SWI_ENV_NAME}-swi-ratelimit-api-${SWI_EDGE:-direct},${SWI_ENV_NAME}-swi-inflight-api-${SWI_EDGE:-direct},${SWI_ENV_NAME}-${SWI_AUTH_MIDDLEWARE:-swi-open},${SWI_ENV_NAME}-metobs-stripprefix"
         # Institution networks: same route, higher limits.
-        - "traefik.http.routers.metobs-inst.rule=Host(`${SWI_FRONTEND_HOST?Variable not set}`) && (PathPrefix(`/api/v3/`) || PathPrefix(`/api/docs`) || Path(`/api/openapi.json`) || Path(`/api/health`)) && (${SWI_INSTITUTION_RULE:-ClientIP(`192.0.2.1`)})"
-        - "traefik.http.routers.metobs-inst.priority=21"
-        - "traefik.http.routers.metobs-inst.entrypoints=websecure"
-        - "traefik.http.routers.metobs-inst.tls=true"
-        - "traefik.http.routers.metobs-inst.tls.certresolver=${TRAEFIK_CERT_RESOLVER-letsencrypt}"
-        - "traefik.http.routers.metobs-inst.service=metobs"
-        - "traefik.http.routers.metobs-inst.middlewares=swi-source-${SWI_EDGE:-direct},swi-sechdrs,swi-ratelimit-inst-api,swi-inflight-inst-api,${SWI_AUTH_MIDDLEWARE:-swi-open},metobs-stripprefix"
+        - "traefik.http.routers.${SWI_ENV_NAME}-metobs-inst.rule=Host(`${SWI_FRONTEND_HOST?Variable not set}`) && (${SWI_ACCESS_RULE:-PathPrefix(`/`)}) && (PathPrefix(`/api/v3/`) || PathPrefix(`/api/docs`) || Path(`/api/openapi.json`) || Path(`/api/health`)) && (${SWI_INSTITUTION_RULE:-ClientIP(`192.0.2.1`)})"
+        - "traefik.http.routers.${SWI_ENV_NAME}-metobs-inst.priority=21"
+        - "traefik.http.routers.${SWI_ENV_NAME}-metobs-inst.entrypoints=websecure"
+        - "traefik.http.routers.${SWI_ENV_NAME}-metobs-inst.tls=true"
+        - "traefik.http.routers.${SWI_ENV_NAME}-metobs-inst.tls.certresolver=${TRAEFIK_CERT_RESOLVER-letsencrypt}"
+        - "traefik.http.routers.${SWI_ENV_NAME}-metobs-inst.service=${SWI_ENV_NAME}-metobs"
+        - "traefik.http.routers.${SWI_ENV_NAME}-metobs-inst.middlewares=${SWI_ENV_NAME}-swi-source-${SWI_EDGE:-direct},${SWI_ENV_NAME}-swi-sechdrs,${SWI_ENV_NAME}-swi-ratelimit-inst-api,${SWI_ENV_NAME}-swi-inflight-inst-api,${SWI_ENV_NAME}-${SWI_AUTH_MIDDLEWARE:-swi-open},${SWI_ENV_NAME}-metobs-stripprefix"
     healthcheck:
       test: ["CMD-SHELL", "curl -sSf 'http://127.0.0.1:${SWI_METOBS_INTERNAL_PORT:-8085}/health' >/dev/null || exit 1"]
       interval: 60s
@@ -327,8 +352,9 @@ services:
       - SWI_PROJECT_INFO_REFERENCES_URL=${SWI_PROJECT_INFO_REFERENCES_URL:-}
       - SWI_PROJECT_INFO_RELEASE_URL=${SWI_PROJECT_INFO_RELEASE_URL:-}
     networks:
-      - dokploy-network
-      - internal
+      dokploy-network: {}
+      internal:
+        aliases: [int-metobs]
 
   met-tilling-api:
     image: ghcr.io/svalbard-watch/swi-titiller:0.1.8
@@ -388,33 +414,33 @@ services:
         failure_action: rollback
       labels:
         - "traefik.enable=true"
-        - "traefik.http.routers.titiller.rule=Host(`${SWI_FRONTEND_HOST?Variable not set}`) && PathPrefix(`/tiles/`)"
-        - "traefik.http.routers.titiller.entrypoints=websecure"
-        - "traefik.http.routers.titiller.tls=true"
-        - "traefik.http.routers.titiller.tls.certresolver=${TRAEFIK_CERT_RESOLVER-letsencrypt}"
-        - "traefik.http.services.titiller.loadbalancer.server.port=80"
+        - "traefik.http.routers.${SWI_ENV_NAME}-titiller.rule=Host(`${SWI_FRONTEND_HOST?Variable not set}`) && (${SWI_ACCESS_RULE:-PathPrefix(`/`)}) && PathPrefix(`/tiles/`)"
+        - "traefik.http.routers.${SWI_ENV_NAME}-titiller.entrypoints=websecure"
+        - "traefik.http.routers.${SWI_ENV_NAME}-titiller.tls=true"
+        - "traefik.http.routers.${SWI_ENV_NAME}-titiller.tls.certresolver=${TRAEFIK_CERT_RESOLVER-letsencrypt}"
+        - "traefik.http.services.${SWI_ENV_NAME}-titiller.loadbalancer.server.port=80"
         - "traefik.docker.network=dokploy-network"
 
         # CORS middleware (titiller has no CORS handling of its own). Applied by Traefik, after
         # the cache, so cached bodies are shared between origins.
-        - "traefik.http.middlewares.titillercors.headers.accesscontrolallowmethods=GET,POST,PUT,DELETE,OPTIONS"
-        - "traefik.http.middlewares.titillercors.headers.accesscontrolallowheaders=*"
-        - "traefik.http.middlewares.titillercors.headers.accesscontrolalloworiginlist=${CORS_ALLOWED_ORIGINS?Variable not set}"
-        - "traefik.http.middlewares.titillercors.headers.accesscontrolallowcredentials=true"
+        - "traefik.http.middlewares.${SWI_ENV_NAME}-titillercors.headers.accesscontrolallowmethods=GET,HEAD,OPTIONS"
+        - "traefik.http.middlewares.${SWI_ENV_NAME}-titillercors.headers.accesscontrolallowheaders=*"
+        - "traefik.http.middlewares.${SWI_ENV_NAME}-titillercors.headers.accesscontrolalloworiginlist=${CORS_ALLOWED_ORIGINS?Variable not set}"
+        - "traefik.http.middlewares.${SWI_ENV_NAME}-titillercors.headers.accesscontrolallowcredentials=false"
 
         # Middleware
-        - "traefik.http.middlewares.titiller-stripprefix.stripprefix.prefixes=/tiles"
+        - "traefik.http.middlewares.${SWI_ENV_NAME}-titiller-stripprefix.stripprefix.prefixes=/tiles"
 
-        - "traefik.http.routers.titiller.priority=20"
-        - "traefik.http.routers.titiller.middlewares=swi-source-${SWI_EDGE:-direct},titillercors,swi-sechdrs,swi-ratelimit-tiles-${SWI_EDGE:-direct},swi-inflight-tiles-${SWI_EDGE:-direct},${SWI_AUTH_MIDDLEWARE:-swi-open},titiller-stripprefix"
+        - "traefik.http.routers.${SWI_ENV_NAME}-titiller.priority=20"
+        - "traefik.http.routers.${SWI_ENV_NAME}-titiller.middlewares=${SWI_ENV_NAME}-swi-source-${SWI_EDGE:-direct},${SWI_ENV_NAME}-titillercors,${SWI_ENV_NAME}-swi-sechdrs,${SWI_ENV_NAME}-swi-ratelimit-tiles-${SWI_EDGE:-direct},${SWI_ENV_NAME}-swi-inflight-tiles-${SWI_EDGE:-direct},${SWI_ENV_NAME}-${SWI_AUTH_MIDDLEWARE:-swi-open},${SWI_ENV_NAME}-titiller-stripprefix"
         # Institution networks: same route, higher limits.
-        - "traefik.http.routers.titiller-inst.rule=Host(`${SWI_FRONTEND_HOST?Variable not set}`) && PathPrefix(`/tiles/`) && (${SWI_INSTITUTION_RULE:-ClientIP(`192.0.2.1`)})"
-        - "traefik.http.routers.titiller-inst.priority=21"
-        - "traefik.http.routers.titiller-inst.entrypoints=websecure"
-        - "traefik.http.routers.titiller-inst.tls=true"
-        - "traefik.http.routers.titiller-inst.tls.certresolver=${TRAEFIK_CERT_RESOLVER-letsencrypt}"
-        - "traefik.http.routers.titiller-inst.service=titiller"
-        - "traefik.http.routers.titiller-inst.middlewares=swi-source-${SWI_EDGE:-direct},titillercors,swi-sechdrs,swi-ratelimit-inst-tiles,swi-inflight-inst-tiles,${SWI_AUTH_MIDDLEWARE:-swi-open},titiller-stripprefix"
+        - "traefik.http.routers.${SWI_ENV_NAME}-titiller-inst.rule=Host(`${SWI_FRONTEND_HOST?Variable not set}`) && (${SWI_ACCESS_RULE:-PathPrefix(`/`)}) && PathPrefix(`/tiles/`) && (${SWI_INSTITUTION_RULE:-ClientIP(`192.0.2.1`)})"
+        - "traefik.http.routers.${SWI_ENV_NAME}-titiller-inst.priority=21"
+        - "traefik.http.routers.${SWI_ENV_NAME}-titiller-inst.entrypoints=websecure"
+        - "traefik.http.routers.${SWI_ENV_NAME}-titiller-inst.tls=true"
+        - "traefik.http.routers.${SWI_ENV_NAME}-titiller-inst.tls.certresolver=${TRAEFIK_CERT_RESOLVER-letsencrypt}"
+        - "traefik.http.routers.${SWI_ENV_NAME}-titiller-inst.service=${SWI_ENV_NAME}-titiller"
+        - "traefik.http.routers.${SWI_ENV_NAME}-titiller-inst.middlewares=${SWI_ENV_NAME}-swi-source-${SWI_EDGE:-direct},${SWI_ENV_NAME}-titillercors,${SWI_ENV_NAME}-swi-sechdrs,${SWI_ENV_NAME}-swi-ratelimit-inst-tiles,${SWI_ENV_NAME}-swi-inflight-inst-tiles,${SWI_ENV_NAME}-${SWI_AUTH_MIDDLEWARE:-swi-open},${SWI_ENV_NAME}-titiller-stripprefix"
     command:
       - sh
       - -c
@@ -477,8 +503,9 @@ services:
       retries: 3
       start_period: 10s
     networks:
-      - dokploy-network
-      - internal
+      dokploy-network: {}
+      internal:
+        aliases: [int-titiler]
 
   # Esri World Imagery (ArcGIS Location Platform) for the frontend's /esri/ tile proxy. Internal
   # only: no Traefik route. The frontend server checks each request (token, own pages, Svalbard
@@ -577,8 +604,6 @@ services:
   # Cache met observations from met.no. Prod: cron every 10 minutes via a Dokploy
   # Schedule (`docker exec <container> run-cron`) — DOCKER_CRON keeps this container
   # alive between runs instead of exiting after the first pass.
-  # TODO: add a monitoring/heartbeat ping once the cache run completes, matching the
-  # SWI_SEAICE_MONITORING_ENDPOINT / SWI_AVALANCHE_MONITORING_ENDPOINT pattern above.
   CRON_metobs_cache:
     image: ghcr.io/svalbard-watch/swi-metobs-caching:0.3.4
     logging: *swi-logging
@@ -595,14 +620,16 @@ services:
       - SWI_CRON_MAX_SECONDS=${SWI_CRON_METOBS_MAX_SECONDS:-600}
       - SWI_HOLFUY_API_KEY=${SWI_METOBS_HOLFUY_API_KEY?Variable not set}
       - SWI_FROST_API_KEY=${SWI_METOBS_FROST_API_KEY?Variable not set}
+      # Heartbeat after a run that reached a station (from the release with
+      # svalbard-watch/swi-metobs-caching#62; older images ignore it)
+      - SWI_METOBS_MONITORING_ENDPOINT=${SWI_METOBS_MONITORING_ENDPOINT}
     networks:
       - internal
 
   # Cache AROME-Arctic weather forecasts. Prod: cron at 01:30, 07:30, 13:30, 19:30 UTC
   # via a Dokploy Schedule, same DOCKER_CRON stay-alive pattern as above.
-  # TODO: add a monitoring/heartbeat ping once the cache run completes.
   CRON_AAforecast_cache:
-    image: ghcr.io/svalbard-watch/swi-aromearctic-caching:0.2.3
+    image: ghcr.io/svalbard-watch/swi-aromearctic-caching:0.3.0
     logging: *swi-logging
     cap_drop: [ALL]
     deploy:
@@ -613,6 +640,9 @@ services:
     environment:
       - DOCKER_CRON=1
       - SWI_CRON_MAX_SECONDS=${SWI_CRON_AAFORECAST_MAX_SECONDS:-1200}
+      # Heartbeat after a run that wrote every product (from the release with
+      # svalbard-watch/swi-aromearctic-caching#47; older images ignore it)
+      - SWI_AAFORECAST_MONITORING_ENDPOINT=${SWI_AAFORECAST_MONITORING_ENDPOINT}
     networks:
       - internal
 
@@ -651,24 +681,24 @@ services:
           memory: 4G
       labels:
         - "traefik.enable=true"
-        - "traefik.http.routers.oeapi.rule=Host(`${SWI_FRONTEND_HOST?Variable not set}`) && PathPrefix(`/oeapi/`)"
-        - "traefik.http.routers.oeapi.entrypoints=websecure"
-        - "traefik.http.routers.oeapi.tls=true"
-        - "traefik.http.routers.oeapi.tls.certresolver=${TRAEFIK_CERT_RESOLVER-letsencrypt}"
-        - "traefik.http.services.oeapi.loadbalancer.server.port=5000"
+        - "traefik.http.routers.${SWI_ENV_NAME}-oeapi.rule=Host(`${SWI_FRONTEND_HOST?Variable not set}`) && (${SWI_ACCESS_RULE:-PathPrefix(`/`)}) && PathPrefix(`/oeapi/`)"
+        - "traefik.http.routers.${SWI_ENV_NAME}-oeapi.entrypoints=websecure"
+        - "traefik.http.routers.${SWI_ENV_NAME}-oeapi.tls=true"
+        - "traefik.http.routers.${SWI_ENV_NAME}-oeapi.tls.certresolver=${TRAEFIK_CERT_RESOLVER-letsencrypt}"
+        - "traefik.http.services.${SWI_ENV_NAME}-oeapi.loadbalancer.server.port=5000"
         - "traefik.docker.network=dokploy-network"
 
         # CORS middleware
-        - "traefik.http.middlewares.oeapicors.headers.accesscontrolallowmethods=GET,POST,PUT,DELETE,OPTIONS"
-        - "traefik.http.middlewares.oeapicors.headers.accesscontrolallowheaders=*"
-        - "traefik.http.middlewares.oeapicors.headers.accesscontrolalloworiginlist=${CORS_ALLOWED_ORIGINS?Variable not set}"
-        - "traefik.http.middlewares.oeapicors.headers.accesscontrolallowcredentials=true"
+        - "traefik.http.middlewares.${SWI_ENV_NAME}-oeapicors.headers.accesscontrolallowmethods=GET,HEAD,OPTIONS"
+        - "traefik.http.middlewares.${SWI_ENV_NAME}-oeapicors.headers.accesscontrolallowheaders=*"
+        - "traefik.http.middlewares.${SWI_ENV_NAME}-oeapicors.headers.accesscontrolalloworiginlist=${CORS_ALLOWED_ORIGINS?Variable not set}"
+        - "traefik.http.middlewares.${SWI_ENV_NAME}-oeapicors.headers.accesscontrolallowcredentials=false"
 
         # Middleware: rewrite the public route prefix to the app's own /api/ prefix. The service
         # serves /api/v1/svalbard (Open Topo Data) and the deprecated Open-Elevation
         # /api/v1/lookup alias, so /oeapi/v1/svalbard and /oeapi/v1/lookup both work.
-        - "traefik.http.middlewares.rewrite-oeapi.replacepathregex.regex=^/oeapi/(.*)"
-        - "traefik.http.middlewares.rewrite-oeapi.replacepathregex.replacement=/api/$$1"
+        - "traefik.http.middlewares.${SWI_ENV_NAME}-rewrite-oeapi.replacepathregex.regex=^/oeapi/(.*)"
+        - "traefik.http.middlewares.${SWI_ENV_NAME}-rewrite-oeapi.replacepathregex.replacement=/api/$$1"
 
         # The Open-Elevation image this service used to run emitted Access-Control-Allow-*
         # (Origin: *, ...) on every response through Flask-CORS. Open Topo Data sends no CORS
@@ -679,21 +709,21 @@ services:
         # first) to strip the backend's own headers before oeapicors sets the real,
         # origin-matched value - otherwise a non-matching Origin would still get the
         # backend's raw "*" through untouched. Empty values remove the headers entirely.
-        - "traefik.http.middlewares.oeapistrip.headers.customresponseheaders.Access-Control-Allow-Origin="
-        - "traefik.http.middlewares.oeapistrip.headers.customresponseheaders.Access-Control-Allow-Methods="
-        - "traefik.http.middlewares.oeapistrip.headers.customresponseheaders.Access-Control-Allow-Headers="
+        - "traefik.http.middlewares.${SWI_ENV_NAME}-oeapistrip.headers.customresponseheaders.Access-Control-Allow-Origin="
+        - "traefik.http.middlewares.${SWI_ENV_NAME}-oeapistrip.headers.customresponseheaders.Access-Control-Allow-Methods="
+        - "traefik.http.middlewares.${SWI_ENV_NAME}-oeapistrip.headers.customresponseheaders.Access-Control-Allow-Headers="
 
         # Apply middlewares
-        - "traefik.http.routers.oeapi.priority=20"
-        - "traefik.http.routers.oeapi.middlewares=swi-source-${SWI_EDGE:-direct},oeapicors,swi-sechdrs,swi-ratelimit-api-${SWI_EDGE:-direct},swi-inflight-api-${SWI_EDGE:-direct},${SWI_AUTH_MIDDLEWARE:-swi-open},rewrite-oeapi,oeapistrip"
+        - "traefik.http.routers.${SWI_ENV_NAME}-oeapi.priority=20"
+        - "traefik.http.routers.${SWI_ENV_NAME}-oeapi.middlewares=${SWI_ENV_NAME}-swi-source-${SWI_EDGE:-direct},${SWI_ENV_NAME}-oeapicors,${SWI_ENV_NAME}-swi-sechdrs,${SWI_ENV_NAME}-swi-ratelimit-api-${SWI_EDGE:-direct},${SWI_ENV_NAME}-swi-inflight-api-${SWI_EDGE:-direct},${SWI_ENV_NAME}-${SWI_AUTH_MIDDLEWARE:-swi-open},${SWI_ENV_NAME}-rewrite-oeapi,${SWI_ENV_NAME}-oeapistrip"
         # Institution networks: same route, higher limits.
-        - "traefik.http.routers.oeapi-inst.rule=Host(`${SWI_FRONTEND_HOST?Variable not set}`) && PathPrefix(`/oeapi/`) && (${SWI_INSTITUTION_RULE:-ClientIP(`192.0.2.1`)})"
-        - "traefik.http.routers.oeapi-inst.priority=21"
-        - "traefik.http.routers.oeapi-inst.entrypoints=websecure"
-        - "traefik.http.routers.oeapi-inst.tls=true"
-        - "traefik.http.routers.oeapi-inst.tls.certresolver=${TRAEFIK_CERT_RESOLVER-letsencrypt}"
-        - "traefik.http.routers.oeapi-inst.service=oeapi"
-        - "traefik.http.routers.oeapi-inst.middlewares=swi-source-${SWI_EDGE:-direct},oeapicors,swi-sechdrs,swi-ratelimit-inst-api,swi-inflight-inst-api,${SWI_AUTH_MIDDLEWARE:-swi-open},rewrite-oeapi,oeapistrip"
+        - "traefik.http.routers.${SWI_ENV_NAME}-oeapi-inst.rule=Host(`${SWI_FRONTEND_HOST?Variable not set}`) && (${SWI_ACCESS_RULE:-PathPrefix(`/`)}) && PathPrefix(`/oeapi/`) && (${SWI_INSTITUTION_RULE:-ClientIP(`192.0.2.1`)})"
+        - "traefik.http.routers.${SWI_ENV_NAME}-oeapi-inst.priority=21"
+        - "traefik.http.routers.${SWI_ENV_NAME}-oeapi-inst.entrypoints=websecure"
+        - "traefik.http.routers.${SWI_ENV_NAME}-oeapi-inst.tls=true"
+        - "traefik.http.routers.${SWI_ENV_NAME}-oeapi-inst.tls.certresolver=${TRAEFIK_CERT_RESOLVER-letsencrypt}"
+        - "traefik.http.routers.${SWI_ENV_NAME}-oeapi-inst.service=${SWI_ENV_NAME}-oeapi"
+        - "traefik.http.routers.${SWI_ENV_NAME}-oeapi-inst.middlewares=${SWI_ENV_NAME}-swi-source-${SWI_EDGE:-direct},${SWI_ENV_NAME}-oeapicors,${SWI_ENV_NAME}-swi-sechdrs,${SWI_ENV_NAME}-swi-ratelimit-inst-api,${SWI_ENV_NAME}-swi-inflight-inst-api,${SWI_ENV_NAME}-${SWI_AUTH_MIDDLEWARE:-swi-open},${SWI_ENV_NAME}-rewrite-oeapi,${SWI_ENV_NAME}-oeapistrip"
     healthcheck:
       test: ["CMD-SHELL", "curl -sSf 'http://127.0.0.1:5000/v1/svalbard?locations=78.22,15.62' >/dev/null || exit 1"]
       interval: 60s
@@ -703,8 +733,9 @@ services:
       # for the first DTM download and preparation (see command above); later starts skip it.
       start_period: ${SWI_ELEVATION_START_PERIOD:-1800s}
     networks:
-      - dokploy-network
-      - internal
+      dokploy-network: {}
+      internal:
+        aliases: [int-elevation]
 
   # ── frontend ────────────────────────────────────────────────────────────
   # Nuxt (Nitro/Node) app, configured purely through NUXT_* variables at runtime.
@@ -715,7 +746,7 @@ services:
   # swi-gate (basic auth, staging) and swi-open (no-op, production default).
 
   frontend:
-    image: ghcr.io/svalbard-watch/swi-frontend:2.15.1
+    image: ghcr.io/svalbard-watch/swi-frontend:2.16.0
     logging: *swi-logging
     cap_drop: [ALL]
     read_only: true
@@ -735,32 +766,34 @@ services:
           memory: 1G
       labels:
         - "traefik.enable=true"
-        - "traefik.http.routers.frontend.rule=Host(`${SWI_FRONTEND_HOST?Variable not set}`)"
-        - "traefik.http.routers.frontend.entrypoints=websecure"
-        - "traefik.http.routers.frontend.tls=true"
-        - "traefik.http.routers.frontend.tls.certresolver=${TRAEFIK_CERT_RESOLVER-letsencrypt}"
-        - "traefik.http.routers.frontend.priority=10"
-        - "traefik.http.services.frontend.loadbalancer.server.port=3000"
+        - "traefik.http.routers.${SWI_ENV_NAME}-frontend.rule=Host(`${SWI_FRONTEND_HOST?Variable not set}`) && (${SWI_ACCESS_RULE:-PathPrefix(`/`)})"
+        # Refuses a deploy without SWI_ENV_NAME. Keep it alone on its line: with several variables
+        # in one value, Docker only reports the last one.
+        - "traefik.http.routers.${SWI_ENV_NAME:?Name this environment, for example prod}-frontend.entrypoints=websecure"
+        - "traefik.http.routers.${SWI_ENV_NAME}-frontend.tls=true"
+        - "traefik.http.routers.${SWI_ENV_NAME}-frontend.tls.certresolver=${TRAEFIK_CERT_RESOLVER-letsencrypt}"
+        - "traefik.http.routers.${SWI_ENV_NAME}-frontend.priority=10"
+        - "traefik.http.services.${SWI_ENV_NAME}-frontend.loadbalancer.server.port=3000"
         - "traefik.docker.network=dokploy-network"
 
         # Auth gate shared by all routers. SWI_BASICAUTH_USERS is an htpasswd line list
         # (comma separated); the default is an unusable placeholder so that selecting
         # swi-gate without users fails closed instead of open. Unused when swi-open is active.
-        - "traefik.http.middlewares.swi-gate.basicauth.users=${SWI_BASICAUTH_USERS:-swi:$$apr1$$invalid$$invalidinvalidinvalid.}"
-        - "traefik.http.middlewares.swi-gate.basicauth.removeheader=true"
-        - "traefik.http.middlewares.swi-open.headers.customrequestheaders.X-Swi-Gate=open"
+        - "traefik.http.middlewares.${SWI_ENV_NAME}-swi-gate.basicauth.users=${SWI_BASICAUTH_USERS:-swi:$$apr1$$invalid$$invalidinvalidinvalid.}"
+        - "traefik.http.middlewares.${SWI_ENV_NAME}-swi-gate.basicauth.removeheader=true"
+        - "traefik.http.middlewares.${SWI_ENV_NAME}-swi-open.headers.customrequestheaders.X-Swi-Gate=open"
 
         # Security headers shared by all public routers. HSTS defaults to six months;
         # SWI_HSTS_SECONDS=0 omits the STS header (Traefik's behaviour), e.g. local dev with the
         # self-signed *.localhost cert. includeSubDomains and preload are off by default: they
         # bind every subdomain of the host to HTTPS, and the preload list needs at least a year
         # (31536000) plus a submission that takes months to undo (README "HSTS").
-        - "traefik.http.middlewares.swi-sechdrs.headers.stsseconds=${SWI_HSTS_SECONDS:-15552000}"
-        - "traefik.http.middlewares.swi-sechdrs.headers.stsincludesubdomains=${SWI_HSTS_INCLUDE_SUBDOMAINS:-false}"
-        - "traefik.http.middlewares.swi-sechdrs.headers.stspreload=${SWI_HSTS_PRELOAD:-false}"
-        - "traefik.http.middlewares.swi-sechdrs.headers.contenttypenosniff=true"
-        - "traefik.http.middlewares.swi-sechdrs.headers.referrerpolicy=strict-origin-when-cross-origin"
-        - "traefik.http.middlewares.swi-sechdrs.headers.customframeoptionsvalue=SAMEORIGIN"
+        - "traefik.http.middlewares.${SWI_ENV_NAME}-swi-sechdrs.headers.stsseconds=${SWI_HSTS_SECONDS:-15552000}"
+        - "traefik.http.middlewares.${SWI_ENV_NAME}-swi-sechdrs.headers.stsincludesubdomains=${SWI_HSTS_INCLUDE_SUBDOMAINS:-false}"
+        - "traefik.http.middlewares.${SWI_ENV_NAME}-swi-sechdrs.headers.stspreload=${SWI_HSTS_PRELOAD:-false}"
+        - "traefik.http.middlewares.${SWI_ENV_NAME}-swi-sechdrs.headers.contenttypenosniff=true"
+        - "traefik.http.middlewares.${SWI_ENV_NAME}-swi-sechdrs.headers.referrerpolicy=strict-origin-when-cross-origin"
+        - "traefik.http.middlewares.${SWI_ENV_NAME}-swi-sechdrs.headers.customframeoptionsvalue=SAMEORIGIN"
 
         # Where requests may come from, shared by all public routers (docs: README "Cloudflare and
         # blocking"). SWI_EDGE=direct (default): anyone, rate limits count the connection address.
@@ -768,8 +801,8 @@ services:
         # so turn the DNS records' proxy mode on first. Rate limits then count the visitor address
         # that Cloudflare puts in Cf-Connecting-Ip, which can be trusted only because everything
         # else is refused. Any other value names no middleware, so the routers are disabled.
-        - "traefik.http.middlewares.swi-source-direct.headers.customrequestheaders.X-Swi-Source=direct"
-        - "traefik.http.middlewares.swi-source-cloudflare.ipallowlist.sourcerange=173.245.48.0/20,103.21.244.0/22,103.22.200.0/22,103.31.4.0/22,141.101.64.0/18,108.162.192.0/18,190.93.240.0/20,188.114.96.0/20,197.234.240.0/22,198.41.128.0/17,162.158.0.0/15,104.16.0.0/13,104.24.0.0/14,172.64.0.0/13,131.0.72.0/22,2400:cb00::/32,2606:4700::/32,2803:f800::/32,2405:b500::/32,2405:8100::/32,2a06:98c0::/29,2c0f:f248::/32"
+        - "traefik.http.middlewares.${SWI_ENV_NAME}-swi-source-direct.headers.customrequestheaders.X-Swi-Source=direct"
+        - "traefik.http.middlewares.${SWI_ENV_NAME}-swi-source-cloudflare.ipallowlist.sourcerange=173.245.48.0/20,103.21.244.0/22,103.22.200.0/22,103.31.4.0/22,141.101.64.0/18,108.162.192.0/18,190.93.240.0/20,188.114.96.0/20,197.234.240.0/22,198.41.128.0/17,162.158.0.0/15,104.16.0.0/13,104.24.0.0/14,172.64.0.0/13,131.0.72.0/22,2400:cb00::/32,2606:4700::/32,2803:f800::/32,2405:b500::/32,2405:8100::/32,2a06:98c0::/29,2c0f:f248::/32"
 
         # Per-visitor limits, on every public router. A visitor is an IPv4 address or an IPv6 /64
         # (behind Cloudflare: Cf-Connecting-Ip). Classes: tiles (mapserver, titiler), api (metobs,
@@ -779,126 +812,126 @@ services:
         # The swi-*-inst-* twins serve SWI_INSTITUTION_RULE (schools, universities: many people
         # behind one address) and always count the connection address.
         # tiles
-        - "traefik.http.middlewares.swi-ratelimit-tiles-direct.ratelimit.average=${SWI_RATELIMIT_TILES_AVG:-300}"
-        - "traefik.http.middlewares.swi-ratelimit-tiles-direct.ratelimit.burst=${SWI_RATELIMIT_TILES_BURST:-6000}"
-        - "traefik.http.middlewares.swi-ratelimit-tiles-direct.ratelimit.sourcecriterion.ipstrategy.ipv6subnet=64"
-        - "traefik.http.middlewares.swi-ratelimit-tiles-cloudflare.ratelimit.average=${SWI_RATELIMIT_TILES_AVG:-300}"
-        - "traefik.http.middlewares.swi-ratelimit-tiles-cloudflare.ratelimit.burst=${SWI_RATELIMIT_TILES_BURST:-6000}"
-        - "traefik.http.middlewares.swi-ratelimit-tiles-cloudflare.ratelimit.sourcecriterion.requestheadername=Cf-Connecting-Ip"
-        - "traefik.http.middlewares.swi-ratelimit-inst-tiles.ratelimit.average=${SWI_INSTITUTION_RATELIMIT_TILES_AVG:-1500}"
-        - "traefik.http.middlewares.swi-ratelimit-inst-tiles.ratelimit.burst=${SWI_INSTITUTION_RATELIMIT_TILES_BURST:-30000}"
-        - "traefik.http.middlewares.swi-ratelimit-inst-tiles.ratelimit.sourcecriterion.ipstrategy.ipv6subnet=64"
+        - "traefik.http.middlewares.${SWI_ENV_NAME}-swi-ratelimit-tiles-direct.ratelimit.average=${SWI_RATELIMIT_TILES_AVG:-300}"
+        - "traefik.http.middlewares.${SWI_ENV_NAME}-swi-ratelimit-tiles-direct.ratelimit.burst=${SWI_RATELIMIT_TILES_BURST:-6000}"
+        - "traefik.http.middlewares.${SWI_ENV_NAME}-swi-ratelimit-tiles-direct.ratelimit.sourcecriterion.ipstrategy.ipv6subnet=64"
+        - "traefik.http.middlewares.${SWI_ENV_NAME}-swi-ratelimit-tiles-cloudflare.ratelimit.average=${SWI_RATELIMIT_TILES_AVG:-300}"
+        - "traefik.http.middlewares.${SWI_ENV_NAME}-swi-ratelimit-tiles-cloudflare.ratelimit.burst=${SWI_RATELIMIT_TILES_BURST:-6000}"
+        - "traefik.http.middlewares.${SWI_ENV_NAME}-swi-ratelimit-tiles-cloudflare.ratelimit.sourcecriterion.requestheadername=Cf-Connecting-Ip"
+        - "traefik.http.middlewares.${SWI_ENV_NAME}-swi-ratelimit-inst-tiles.ratelimit.average=${SWI_INSTITUTION_RATELIMIT_TILES_AVG:-1500}"
+        - "traefik.http.middlewares.${SWI_ENV_NAME}-swi-ratelimit-inst-tiles.ratelimit.burst=${SWI_INSTITUTION_RATELIMIT_TILES_BURST:-30000}"
+        - "traefik.http.middlewares.${SWI_ENV_NAME}-swi-ratelimit-inst-tiles.ratelimit.sourcecriterion.ipstrategy.ipv6subnet=64"
         # api
-        - "traefik.http.middlewares.swi-ratelimit-api-direct.ratelimit.average=${SWI_RATELIMIT_AVG:-60}"
-        - "traefik.http.middlewares.swi-ratelimit-api-direct.ratelimit.burst=${SWI_RATELIMIT_BURST:-600}"
-        - "traefik.http.middlewares.swi-ratelimit-api-direct.ratelimit.sourcecriterion.ipstrategy.ipv6subnet=64"
-        - "traefik.http.middlewares.swi-ratelimit-api-cloudflare.ratelimit.average=${SWI_RATELIMIT_AVG:-60}"
-        - "traefik.http.middlewares.swi-ratelimit-api-cloudflare.ratelimit.burst=${SWI_RATELIMIT_BURST:-600}"
-        - "traefik.http.middlewares.swi-ratelimit-api-cloudflare.ratelimit.sourcecriterion.requestheadername=Cf-Connecting-Ip"
-        - "traefik.http.middlewares.swi-ratelimit-inst-api.ratelimit.average=${SWI_INSTITUTION_RATELIMIT_AVG:-300}"
-        - "traefik.http.middlewares.swi-ratelimit-inst-api.ratelimit.burst=${SWI_INSTITUTION_RATELIMIT_BURST:-3000}"
-        - "traefik.http.middlewares.swi-ratelimit-inst-api.ratelimit.sourcecriterion.ipstrategy.ipv6subnet=64"
+        - "traefik.http.middlewares.${SWI_ENV_NAME}-swi-ratelimit-api-direct.ratelimit.average=${SWI_RATELIMIT_AVG:-60}"
+        - "traefik.http.middlewares.${SWI_ENV_NAME}-swi-ratelimit-api-direct.ratelimit.burst=${SWI_RATELIMIT_BURST:-600}"
+        - "traefik.http.middlewares.${SWI_ENV_NAME}-swi-ratelimit-api-direct.ratelimit.sourcecriterion.ipstrategy.ipv6subnet=64"
+        - "traefik.http.middlewares.${SWI_ENV_NAME}-swi-ratelimit-api-cloudflare.ratelimit.average=${SWI_RATELIMIT_AVG:-60}"
+        - "traefik.http.middlewares.${SWI_ENV_NAME}-swi-ratelimit-api-cloudflare.ratelimit.burst=${SWI_RATELIMIT_BURST:-600}"
+        - "traefik.http.middlewares.${SWI_ENV_NAME}-swi-ratelimit-api-cloudflare.ratelimit.sourcecriterion.requestheadername=Cf-Connecting-Ip"
+        - "traefik.http.middlewares.${SWI_ENV_NAME}-swi-ratelimit-inst-api.ratelimit.average=${SWI_INSTITUTION_RATELIMIT_AVG:-300}"
+        - "traefik.http.middlewares.${SWI_ENV_NAME}-swi-ratelimit-inst-api.ratelimit.burst=${SWI_INSTITUTION_RATELIMIT_BURST:-3000}"
+        - "traefik.http.middlewares.${SWI_ENV_NAME}-swi-ratelimit-inst-api.ratelimit.sourcecriterion.ipstrategy.ipv6subnet=64"
         # app
-        - "traefik.http.middlewares.swi-ratelimit-app-direct.ratelimit.average=${SWI_RATELIMIT_APP_AVG:-200}"
-        - "traefik.http.middlewares.swi-ratelimit-app-direct.ratelimit.burst=${SWI_RATELIMIT_APP_BURST:-6000}"
-        - "traefik.http.middlewares.swi-ratelimit-app-direct.ratelimit.sourcecriterion.ipstrategy.ipv6subnet=64"
-        - "traefik.http.middlewares.swi-ratelimit-app-cloudflare.ratelimit.average=${SWI_RATELIMIT_APP_AVG:-200}"
-        - "traefik.http.middlewares.swi-ratelimit-app-cloudflare.ratelimit.burst=${SWI_RATELIMIT_APP_BURST:-6000}"
-        - "traefik.http.middlewares.swi-ratelimit-app-cloudflare.ratelimit.sourcecriterion.requestheadername=Cf-Connecting-Ip"
-        - "traefik.http.middlewares.swi-ratelimit-inst-app.ratelimit.average=${SWI_INSTITUTION_RATELIMIT_APP_AVG:-1000}"
-        - "traefik.http.middlewares.swi-ratelimit-inst-app.ratelimit.burst=${SWI_INSTITUTION_RATELIMIT_APP_BURST:-30000}"
-        - "traefik.http.middlewares.swi-ratelimit-inst-app.ratelimit.sourcecriterion.ipstrategy.ipv6subnet=64"
+        - "traefik.http.middlewares.${SWI_ENV_NAME}-swi-ratelimit-app-direct.ratelimit.average=${SWI_RATELIMIT_APP_AVG:-200}"
+        - "traefik.http.middlewares.${SWI_ENV_NAME}-swi-ratelimit-app-direct.ratelimit.burst=${SWI_RATELIMIT_APP_BURST:-6000}"
+        - "traefik.http.middlewares.${SWI_ENV_NAME}-swi-ratelimit-app-direct.ratelimit.sourcecriterion.ipstrategy.ipv6subnet=64"
+        - "traefik.http.middlewares.${SWI_ENV_NAME}-swi-ratelimit-app-cloudflare.ratelimit.average=${SWI_RATELIMIT_APP_AVG:-200}"
+        - "traefik.http.middlewares.${SWI_ENV_NAME}-swi-ratelimit-app-cloudflare.ratelimit.burst=${SWI_RATELIMIT_APP_BURST:-6000}"
+        - "traefik.http.middlewares.${SWI_ENV_NAME}-swi-ratelimit-app-cloudflare.ratelimit.sourcecriterion.requestheadername=Cf-Connecting-Ip"
+        - "traefik.http.middlewares.${SWI_ENV_NAME}-swi-ratelimit-inst-app.ratelimit.average=${SWI_INSTITUTION_RATELIMIT_APP_AVG:-1000}"
+        - "traefik.http.middlewares.${SWI_ENV_NAME}-swi-ratelimit-inst-app.ratelimit.burst=${SWI_INSTITUTION_RATELIMIT_APP_BURST:-30000}"
+        - "traefik.http.middlewares.${SWI_ENV_NAME}-swi-ratelimit-inst-app.ratelimit.sourcecriterion.ipstrategy.ipv6subnet=64"
         # umami
-        - "traefik.http.middlewares.swi-ratelimit-umami-direct.ratelimit.average=${SWI_RATELIMIT_UMAMI_AVG:-10}"
-        - "traefik.http.middlewares.swi-ratelimit-umami-direct.ratelimit.burst=${SWI_RATELIMIT_UMAMI_BURST:-120}"
-        - "traefik.http.middlewares.swi-ratelimit-umami-direct.ratelimit.sourcecriterion.ipstrategy.ipv6subnet=64"
-        - "traefik.http.middlewares.swi-ratelimit-umami-cloudflare.ratelimit.average=${SWI_RATELIMIT_UMAMI_AVG:-10}"
-        - "traefik.http.middlewares.swi-ratelimit-umami-cloudflare.ratelimit.burst=${SWI_RATELIMIT_UMAMI_BURST:-120}"
-        - "traefik.http.middlewares.swi-ratelimit-umami-cloudflare.ratelimit.sourcecriterion.requestheadername=Cf-Connecting-Ip"
-        - "traefik.http.middlewares.swi-ratelimit-inst-umami.ratelimit.average=${SWI_INSTITUTION_RATELIMIT_UMAMI_AVG:-50}"
-        - "traefik.http.middlewares.swi-ratelimit-inst-umami.ratelimit.burst=${SWI_INSTITUTION_RATELIMIT_UMAMI_BURST:-600}"
-        - "traefik.http.middlewares.swi-ratelimit-inst-umami.ratelimit.sourcecriterion.ipstrategy.ipv6subnet=64"
+        - "traefik.http.middlewares.${SWI_ENV_NAME}-swi-ratelimit-umami-direct.ratelimit.average=${SWI_RATELIMIT_UMAMI_AVG:-10}"
+        - "traefik.http.middlewares.${SWI_ENV_NAME}-swi-ratelimit-umami-direct.ratelimit.burst=${SWI_RATELIMIT_UMAMI_BURST:-120}"
+        - "traefik.http.middlewares.${SWI_ENV_NAME}-swi-ratelimit-umami-direct.ratelimit.sourcecriterion.ipstrategy.ipv6subnet=64"
+        - "traefik.http.middlewares.${SWI_ENV_NAME}-swi-ratelimit-umami-cloudflare.ratelimit.average=${SWI_RATELIMIT_UMAMI_AVG:-10}"
+        - "traefik.http.middlewares.${SWI_ENV_NAME}-swi-ratelimit-umami-cloudflare.ratelimit.burst=${SWI_RATELIMIT_UMAMI_BURST:-120}"
+        - "traefik.http.middlewares.${SWI_ENV_NAME}-swi-ratelimit-umami-cloudflare.ratelimit.sourcecriterion.requestheadername=Cf-Connecting-Ip"
+        - "traefik.http.middlewares.${SWI_ENV_NAME}-swi-ratelimit-inst-umami.ratelimit.average=${SWI_INSTITUTION_RATELIMIT_UMAMI_AVG:-50}"
+        - "traefik.http.middlewares.${SWI_ENV_NAME}-swi-ratelimit-inst-umami.ratelimit.burst=${SWI_INSTITUTION_RATELIMIT_UMAMI_BURST:-600}"
+        - "traefik.http.middlewares.${SWI_ENV_NAME}-swi-ratelimit-inst-umami.ratelimit.sourcecriterion.ipstrategy.ipv6subnet=64"
         # esri (imagery tiles; a screen is ~50 tiles)
-        - "traefik.http.middlewares.swi-ratelimit-esri-direct.ratelimit.average=${SWI_RATELIMIT_ESRI_AVG:-20}"
-        - "traefik.http.middlewares.swi-ratelimit-esri-direct.ratelimit.burst=${SWI_RATELIMIT_ESRI_BURST:-400}"
-        - "traefik.http.middlewares.swi-ratelimit-esri-direct.ratelimit.sourcecriterion.ipstrategy.ipv6subnet=64"
-        - "traefik.http.middlewares.swi-ratelimit-esri-cloudflare.ratelimit.average=${SWI_RATELIMIT_ESRI_AVG:-20}"
-        - "traefik.http.middlewares.swi-ratelimit-esri-cloudflare.ratelimit.burst=${SWI_RATELIMIT_ESRI_BURST:-400}"
-        - "traefik.http.middlewares.swi-ratelimit-esri-cloudflare.ratelimit.sourcecriterion.requestheadername=Cf-Connecting-Ip"
-        - "traefik.http.middlewares.swi-ratelimit-inst-esri.ratelimit.average=${SWI_INSTITUTION_RATELIMIT_ESRI_AVG:-100}"
-        - "traefik.http.middlewares.swi-ratelimit-inst-esri.ratelimit.burst=${SWI_INSTITUTION_RATELIMIT_ESRI_BURST:-2000}"
-        - "traefik.http.middlewares.swi-ratelimit-inst-esri.ratelimit.sourcecriterion.ipstrategy.ipv6subnet=64"
+        - "traefik.http.middlewares.${SWI_ENV_NAME}-swi-ratelimit-esri-direct.ratelimit.average=${SWI_RATELIMIT_ESRI_AVG:-20}"
+        - "traefik.http.middlewares.${SWI_ENV_NAME}-swi-ratelimit-esri-direct.ratelimit.burst=${SWI_RATELIMIT_ESRI_BURST:-400}"
+        - "traefik.http.middlewares.${SWI_ENV_NAME}-swi-ratelimit-esri-direct.ratelimit.sourcecriterion.ipstrategy.ipv6subnet=64"
+        - "traefik.http.middlewares.${SWI_ENV_NAME}-swi-ratelimit-esri-cloudflare.ratelimit.average=${SWI_RATELIMIT_ESRI_AVG:-20}"
+        - "traefik.http.middlewares.${SWI_ENV_NAME}-swi-ratelimit-esri-cloudflare.ratelimit.burst=${SWI_RATELIMIT_ESRI_BURST:-400}"
+        - "traefik.http.middlewares.${SWI_ENV_NAME}-swi-ratelimit-esri-cloudflare.ratelimit.sourcecriterion.requestheadername=Cf-Connecting-Ip"
+        - "traefik.http.middlewares.${SWI_ENV_NAME}-swi-ratelimit-inst-esri.ratelimit.average=${SWI_INSTITUTION_RATELIMIT_ESRI_AVG:-100}"
+        - "traefik.http.middlewares.${SWI_ENV_NAME}-swi-ratelimit-inst-esri.ratelimit.burst=${SWI_INSTITUTION_RATELIMIT_ESRI_BURST:-2000}"
+        - "traefik.http.middlewares.${SWI_ENV_NAME}-swi-ratelimit-inst-esri.ratelimit.sourcecriterion.ipstrategy.ipv6subnet=64"
         # in flight
-        - "traefik.http.middlewares.swi-inflight-api-direct.inflightreq.amount=${SWI_INFLIGHT_API:-200}"
-        - "traefik.http.middlewares.swi-inflight-api-direct.inflightreq.sourcecriterion.ipstrategy.ipv6subnet=64"
-        - "traefik.http.middlewares.swi-inflight-api-cloudflare.inflightreq.amount=${SWI_INFLIGHT_API:-200}"
-        - "traefik.http.middlewares.swi-inflight-api-cloudflare.inflightreq.sourcecriterion.requestheadername=Cf-Connecting-Ip"
-        - "traefik.http.middlewares.swi-inflight-inst-api.inflightreq.amount=${SWI_INSTITUTION_INFLIGHT_API:-1000}"
-        - "traefik.http.middlewares.swi-inflight-inst-api.inflightreq.sourcecriterion.ipstrategy.ipv6subnet=64"
-        - "traefik.http.middlewares.swi-inflight-tiles-direct.inflightreq.amount=${SWI_INFLIGHT_TILES:-1000}"
-        - "traefik.http.middlewares.swi-inflight-tiles-direct.inflightreq.sourcecriterion.ipstrategy.ipv6subnet=64"
-        - "traefik.http.middlewares.swi-inflight-tiles-cloudflare.inflightreq.amount=${SWI_INFLIGHT_TILES:-1000}"
-        - "traefik.http.middlewares.swi-inflight-tiles-cloudflare.inflightreq.sourcecriterion.requestheadername=Cf-Connecting-Ip"
-        - "traefik.http.middlewares.swi-inflight-inst-tiles.inflightreq.amount=${SWI_INSTITUTION_INFLIGHT_TILES:-5000}"
-        - "traefik.http.middlewares.swi-inflight-inst-tiles.inflightreq.sourcecriterion.ipstrategy.ipv6subnet=64"
+        - "traefik.http.middlewares.${SWI_ENV_NAME}-swi-inflight-api-direct.inflightreq.amount=${SWI_INFLIGHT_API:-200}"
+        - "traefik.http.middlewares.${SWI_ENV_NAME}-swi-inflight-api-direct.inflightreq.sourcecriterion.ipstrategy.ipv6subnet=64"
+        - "traefik.http.middlewares.${SWI_ENV_NAME}-swi-inflight-api-cloudflare.inflightreq.amount=${SWI_INFLIGHT_API:-200}"
+        - "traefik.http.middlewares.${SWI_ENV_NAME}-swi-inflight-api-cloudflare.inflightreq.sourcecriterion.requestheadername=Cf-Connecting-Ip"
+        - "traefik.http.middlewares.${SWI_ENV_NAME}-swi-inflight-inst-api.inflightreq.amount=${SWI_INSTITUTION_INFLIGHT_API:-1000}"
+        - "traefik.http.middlewares.${SWI_ENV_NAME}-swi-inflight-inst-api.inflightreq.sourcecriterion.ipstrategy.ipv6subnet=64"
+        - "traefik.http.middlewares.${SWI_ENV_NAME}-swi-inflight-tiles-direct.inflightreq.amount=${SWI_INFLIGHT_TILES:-1000}"
+        - "traefik.http.middlewares.${SWI_ENV_NAME}-swi-inflight-tiles-direct.inflightreq.sourcecriterion.ipstrategy.ipv6subnet=64"
+        - "traefik.http.middlewares.${SWI_ENV_NAME}-swi-inflight-tiles-cloudflare.inflightreq.amount=${SWI_INFLIGHT_TILES:-1000}"
+        - "traefik.http.middlewares.${SWI_ENV_NAME}-swi-inflight-tiles-cloudflare.inflightreq.sourcecriterion.requestheadername=Cf-Connecting-Ip"
+        - "traefik.http.middlewares.${SWI_ENV_NAME}-swi-inflight-inst-tiles.inflightreq.amount=${SWI_INSTITUTION_INFLIGHT_TILES:-5000}"
+        - "traefik.http.middlewares.${SWI_ENV_NAME}-swi-inflight-inst-tiles.inflightreq.sourcecriterion.ipstrategy.ipv6subnet=64"
 
         # Deny-list, for every host behind this Traefik (the rule has no Host). SWI_DENY_RULE is a
         # Traefik rule; what it matches gets a 403, because no address is in the allowed range.
         # The default matches a documentation address (RFC 5737), so nothing.
-        - "traefik.http.routers.swi-deny.rule=${SWI_DENY_RULE:-ClientIP(`192.0.2.1`)}"
-        - "traefik.http.routers.swi-deny.priority=100000"
-        - "traefik.http.routers.swi-deny.entrypoints=websecure"
-        - "traefik.http.routers.swi-deny.tls=true"
-        - "traefik.http.routers.swi-deny.tls.certresolver=${TRAEFIK_CERT_RESOLVER-letsencrypt}"
-        - "traefik.http.routers.swi-deny.service=frontend"
-        - "traefik.http.routers.swi-deny.middlewares=swi-deny-all"
-        - "traefik.http.middlewares.swi-deny-all.ipallowlist.sourcerange=255.255.255.255/32"
+        - "traefik.http.routers.${SWI_ENV_NAME}-swi-deny.rule=${SWI_DENY_RULE:-ClientIP(`192.0.2.1`)}"
+        - "traefik.http.routers.${SWI_ENV_NAME}-swi-deny.priority=100000"
+        - "traefik.http.routers.${SWI_ENV_NAME}-swi-deny.entrypoints=websecure"
+        - "traefik.http.routers.${SWI_ENV_NAME}-swi-deny.tls=true"
+        - "traefik.http.routers.${SWI_ENV_NAME}-swi-deny.tls.certresolver=${TRAEFIK_CERT_RESOLVER-letsencrypt}"
+        - "traefik.http.routers.${SWI_ENV_NAME}-swi-deny.service=${SWI_ENV_NAME}-frontend"
+        - "traefik.http.routers.${SWI_ENV_NAME}-swi-deny.middlewares=${SWI_ENV_NAME}-swi-deny-all"
+        - "traefik.http.middlewares.${SWI_ENV_NAME}-swi-deny-all.ipallowlist.sourcerange=255.255.255.255/32"
 
-        - "traefik.http.routers.frontend.middlewares=swi-source-${SWI_EDGE:-direct},swi-sechdrs,swi-ratelimit-app-${SWI_EDGE:-direct},${SWI_AUTH_MIDDLEWARE:-swi-open}"
+        - "traefik.http.routers.${SWI_ENV_NAME}-frontend.middlewares=${SWI_ENV_NAME}-swi-source-${SWI_EDGE:-direct},${SWI_ENV_NAME}-swi-sechdrs,${SWI_ENV_NAME}-swi-ratelimit-app-${SWI_EDGE:-direct},${SWI_ENV_NAME}-${SWI_AUTH_MIDDLEWARE:-swi-open}"
         # Institution networks: same route, higher limits.
-        - "traefik.http.routers.frontend-inst.rule=Host(`${SWI_FRONTEND_HOST?Variable not set}`) && (${SWI_INSTITUTION_RULE:-ClientIP(`192.0.2.1`)})"
-        - "traefik.http.routers.frontend-inst.priority=11"
-        - "traefik.http.routers.frontend-inst.entrypoints=websecure"
-        - "traefik.http.routers.frontend-inst.tls=true"
-        - "traefik.http.routers.frontend-inst.tls.certresolver=${TRAEFIK_CERT_RESOLVER-letsencrypt}"
-        - "traefik.http.routers.frontend-inst.service=frontend"
-        - "traefik.http.routers.frontend-inst.middlewares=swi-source-${SWI_EDGE:-direct},swi-sechdrs,swi-ratelimit-inst-app,${SWI_AUTH_MIDDLEWARE:-swi-open}"
+        - "traefik.http.routers.${SWI_ENV_NAME}-frontend-inst.rule=Host(`${SWI_FRONTEND_HOST?Variable not set}`) && (${SWI_ACCESS_RULE:-PathPrefix(`/`)}) && (${SWI_INSTITUTION_RULE:-ClientIP(`192.0.2.1`)})"
+        - "traefik.http.routers.${SWI_ENV_NAME}-frontend-inst.priority=11"
+        - "traefik.http.routers.${SWI_ENV_NAME}-frontend-inst.entrypoints=websecure"
+        - "traefik.http.routers.${SWI_ENV_NAME}-frontend-inst.tls=true"
+        - "traefik.http.routers.${SWI_ENV_NAME}-frontend-inst.tls.certresolver=${TRAEFIK_CERT_RESOLVER-letsencrypt}"
+        - "traefik.http.routers.${SWI_ENV_NAME}-frontend-inst.service=${SWI_ENV_NAME}-frontend"
+        - "traefik.http.routers.${SWI_ENV_NAME}-frontend-inst.middlewares=${SWI_ENV_NAME}-swi-source-${SWI_EDGE:-direct},${SWI_ENV_NAME}-swi-sechdrs,${SWI_ENV_NAME}-swi-ratelimit-inst-app,${SWI_ENV_NAME}-${SWI_AUTH_MIDDLEWARE:-swi-open}"
 
         # Esri imagery tiles (server/routes/esri in the frontend): their own, lower limit,
         # because every tile that misses the cache counts against the Esri monthly quota.
-        - "traefik.http.routers.frontend-esri.rule=Host(`${SWI_FRONTEND_HOST?Variable not set}`) && PathPrefix(`/esri/`)"
-        - "traefik.http.routers.frontend-esri.priority=30"
-        - "traefik.http.routers.frontend-esri.entrypoints=websecure"
-        - "traefik.http.routers.frontend-esri.tls=true"
-        - "traefik.http.routers.frontend-esri.tls.certresolver=${TRAEFIK_CERT_RESOLVER-letsencrypt}"
-        - "traefik.http.routers.frontend-esri.service=frontend"
-        - "traefik.http.routers.frontend-esri.middlewares=swi-source-${SWI_EDGE:-direct},swi-sechdrs,swi-ratelimit-esri-${SWI_EDGE:-direct},${SWI_AUTH_MIDDLEWARE:-swi-open}"
+        - "traefik.http.routers.${SWI_ENV_NAME}-frontend-esri.rule=Host(`${SWI_FRONTEND_HOST?Variable not set}`) && (${SWI_ACCESS_RULE:-PathPrefix(`/`)}) && PathPrefix(`/esri/`)"
+        - "traefik.http.routers.${SWI_ENV_NAME}-frontend-esri.priority=30"
+        - "traefik.http.routers.${SWI_ENV_NAME}-frontend-esri.entrypoints=websecure"
+        - "traefik.http.routers.${SWI_ENV_NAME}-frontend-esri.tls=true"
+        - "traefik.http.routers.${SWI_ENV_NAME}-frontend-esri.tls.certresolver=${TRAEFIK_CERT_RESOLVER-letsencrypt}"
+        - "traefik.http.routers.${SWI_ENV_NAME}-frontend-esri.service=${SWI_ENV_NAME}-frontend"
+        - "traefik.http.routers.${SWI_ENV_NAME}-frontend-esri.middlewares=${SWI_ENV_NAME}-swi-source-${SWI_EDGE:-direct},${SWI_ENV_NAME}-swi-sechdrs,${SWI_ENV_NAME}-swi-ratelimit-esri-${SWI_EDGE:-direct},${SWI_ENV_NAME}-${SWI_AUTH_MIDDLEWARE:-swi-open}"
         # Institution networks: same route, higher limits.
-        - "traefik.http.routers.frontend-esri-inst.rule=Host(`${SWI_FRONTEND_HOST?Variable not set}`) && PathPrefix(`/esri/`) && (${SWI_INSTITUTION_RULE:-ClientIP(`192.0.2.1`)})"
-        - "traefik.http.routers.frontend-esri-inst.priority=31"
-        - "traefik.http.routers.frontend-esri-inst.entrypoints=websecure"
-        - "traefik.http.routers.frontend-esri-inst.tls=true"
-        - "traefik.http.routers.frontend-esri-inst.tls.certresolver=${TRAEFIK_CERT_RESOLVER-letsencrypt}"
-        - "traefik.http.routers.frontend-esri-inst.service=frontend"
-        - "traefik.http.routers.frontend-esri-inst.middlewares=swi-source-${SWI_EDGE:-direct},swi-sechdrs,swi-ratelimit-inst-esri,${SWI_AUTH_MIDDLEWARE:-swi-open}"
+        - "traefik.http.routers.${SWI_ENV_NAME}-frontend-esri-inst.rule=Host(`${SWI_FRONTEND_HOST?Variable not set}`) && (${SWI_ACCESS_RULE:-PathPrefix(`/`)}) && PathPrefix(`/esri/`) && (${SWI_INSTITUTION_RULE:-ClientIP(`192.0.2.1`)})"
+        - "traefik.http.routers.${SWI_ENV_NAME}-frontend-esri-inst.priority=31"
+        - "traefik.http.routers.${SWI_ENV_NAME}-frontend-esri-inst.entrypoints=websecure"
+        - "traefik.http.routers.${SWI_ENV_NAME}-frontend-esri-inst.tls=true"
+        - "traefik.http.routers.${SWI_ENV_NAME}-frontend-esri-inst.tls.certresolver=${TRAEFIK_CERT_RESOLVER-letsencrypt}"
+        - "traefik.http.routers.${SWI_ENV_NAME}-frontend-esri-inst.service=${SWI_ENV_NAME}-frontend"
+        - "traefik.http.routers.${SWI_ENV_NAME}-frontend-esri-inst.middlewares=${SWI_ENV_NAME}-swi-source-${SWI_EDGE:-direct},${SWI_ENV_NAME}-swi-sechdrs,${SWI_ENV_NAME}-swi-ratelimit-inst-esri,${SWI_ENV_NAME}-${SWI_AUTH_MIDDLEWARE:-swi-open}"
 
         # Umami events: the tracker posts them without credentials (fetch-credentials=omit), so
         # they must bypass the auth gate. The app only forwards events for its own website id.
-        - "traefik.http.routers.frontend-umami.rule=Host(`${SWI_FRONTEND_HOST?Variable not set}`) && Path(`/_umami/api/send`)"
-        - "traefik.http.routers.frontend-umami.priority=40"
-        - "traefik.http.routers.frontend-umami.entrypoints=websecure"
-        - "traefik.http.routers.frontend-umami.tls=true"
-        - "traefik.http.routers.frontend-umami.tls.certresolver=${TRAEFIK_CERT_RESOLVER-letsencrypt}"
-        - "traefik.http.routers.frontend-umami.service=frontend"
-        - "traefik.http.routers.frontend-umami.middlewares=swi-source-${SWI_EDGE:-direct},swi-sechdrs,swi-ratelimit-umami-${SWI_EDGE:-direct}"
+        - "traefik.http.routers.${SWI_ENV_NAME}-frontend-umami.rule=Host(`${SWI_FRONTEND_HOST?Variable not set}`) && (${SWI_ACCESS_RULE:-PathPrefix(`/`)}) && Path(`/_umami/api/send`)"
+        - "traefik.http.routers.${SWI_ENV_NAME}-frontend-umami.priority=40"
+        - "traefik.http.routers.${SWI_ENV_NAME}-frontend-umami.entrypoints=websecure"
+        - "traefik.http.routers.${SWI_ENV_NAME}-frontend-umami.tls=true"
+        - "traefik.http.routers.${SWI_ENV_NAME}-frontend-umami.tls.certresolver=${TRAEFIK_CERT_RESOLVER-letsencrypt}"
+        - "traefik.http.routers.${SWI_ENV_NAME}-frontend-umami.service=${SWI_ENV_NAME}-frontend"
+        - "traefik.http.routers.${SWI_ENV_NAME}-frontend-umami.middlewares=${SWI_ENV_NAME}-swi-source-${SWI_EDGE:-direct},${SWI_ENV_NAME}-swi-sechdrs,${SWI_ENV_NAME}-swi-ratelimit-umami-${SWI_EDGE:-direct}"
         # Institution networks: same route, higher limits.
-        - "traefik.http.routers.frontend-umami-inst.rule=Host(`${SWI_FRONTEND_HOST?Variable not set}`) && Path(`/_umami/api/send`) && (${SWI_INSTITUTION_RULE:-ClientIP(`192.0.2.1`)})"
-        - "traefik.http.routers.frontend-umami-inst.priority=41"
-        - "traefik.http.routers.frontend-umami-inst.entrypoints=websecure"
-        - "traefik.http.routers.frontend-umami-inst.tls=true"
-        - "traefik.http.routers.frontend-umami-inst.tls.certresolver=${TRAEFIK_CERT_RESOLVER-letsencrypt}"
-        - "traefik.http.routers.frontend-umami-inst.service=frontend"
-        - "traefik.http.routers.frontend-umami-inst.middlewares=swi-source-${SWI_EDGE:-direct},swi-sechdrs,swi-ratelimit-inst-umami"
+        - "traefik.http.routers.${SWI_ENV_NAME}-frontend-umami-inst.rule=Host(`${SWI_FRONTEND_HOST?Variable not set}`) && (${SWI_ACCESS_RULE:-PathPrefix(`/`)}) && Path(`/_umami/api/send`) && (${SWI_INSTITUTION_RULE:-ClientIP(`192.0.2.1`)})"
+        - "traefik.http.routers.${SWI_ENV_NAME}-frontend-umami-inst.priority=41"
+        - "traefik.http.routers.${SWI_ENV_NAME}-frontend-umami-inst.entrypoints=websecure"
+        - "traefik.http.routers.${SWI_ENV_NAME}-frontend-umami-inst.tls=true"
+        - "traefik.http.routers.${SWI_ENV_NAME}-frontend-umami-inst.tls.certresolver=${TRAEFIK_CERT_RESOLVER-letsencrypt}"
+        - "traefik.http.routers.${SWI_ENV_NAME}-frontend-umami-inst.service=${SWI_ENV_NAME}-frontend"
+        - "traefik.http.routers.${SWI_ENV_NAME}-frontend-umami-inst.middlewares=${SWI_ENV_NAME}-swi-source-${SWI_EDGE:-direct},${SWI_ENV_NAME}-swi-sechdrs,${SWI_ENV_NAME}-swi-ratelimit-inst-umami"
 
     healthcheck:
       test: ["CMD-SHELL", "wget -q -O /dev/null http://127.0.0.1:3000/ || exit 1"]
@@ -912,10 +945,10 @@ services:
       - NUXT_PUBLIC_ENDPOINTS_API_ELEVATION=/oeapi/v1
       - NUXT_PUBLIC_ENDPOINTS_MAPSERVERS_MAPPROXY=/mapserver
       - NUXT_PUBLIC_ENDPOINTS_API_UNIS=${NUXT_PUBLIC_ENDPOINTS_API_UNIS?Variable not set}
-      - NUXT_BACKEND_METOBS=http://met-public-api:${SWI_METOBS_INTERNAL_PORT:-8085}/v3
-      - NUXT_BACKEND_TILES=http://titiler-cache
-      - NUXT_BACKEND_ELEVATION=http://elevation_api:5000/api
-      - NUXT_BACKEND_MAPPROXY=http://mapproxy-server:8080
+      - NUXT_BACKEND_METOBS=http://int-metobs:${SWI_METOBS_INTERNAL_PORT:-8085}/v3
+      - NUXT_BACKEND_TILES=http://int-titiler
+      - NUXT_BACKEND_ELEVATION=http://int-elevation:5000/api
+      - NUXT_BACKEND_MAPPROXY=http://int-mapproxy:8080
       - NUXT_BACKEND_UNIS=${NUXT_BACKEND_UNIS:-}
       - NUXT_BACKEND_ESRI=http://esri-cache
       - NUXT_ESRI_TOKEN_SECRET=${SWI_ESRI_TOKEN_SECRET?Variable not set}
@@ -932,7 +965,148 @@ services:
       - dokploy-network
       - internal
 
+  # The countdown page, for whoever SWI_ACCESS_RULE keeps out of the app (docs: README "Before
+  # the launch"). Its router has the lowest priority and no access rule, so it only gets the
+  # requests that no other router takes: if this service is down they get an error, never the app.
+  # GitHub Pages hosts the page. nginx fetches it without anything about the visitor, so GitHub
+  # only sees this server.
+  landing-proxy:
+    image: nginx:1.31-alpine-slim
+    logging: *swi-logging
+    cap_drop: [ALL]
+    cap_add: [CHOWN, SETUID, SETGID, DAC_OVERRIDE, NET_BIND_SERVICE]
+    deploy:
+      replicas: 1
+      update_config:
+        order: start-first
+        failure_action: rollback
+      labels:
+        - "traefik.enable=true"
+        - "traefik.http.routers.${SWI_ENV_NAME}-landing.rule=Host(`${SWI_FRONTEND_HOST?Variable not set}`)"
+        - "traefik.http.routers.${SWI_ENV_NAME}-landing.priority=1"
+        - "traefik.http.routers.${SWI_ENV_NAME}-landing.entrypoints=websecure"
+        - "traefik.http.routers.${SWI_ENV_NAME}-landing.tls=true"
+        - "traefik.http.routers.${SWI_ENV_NAME}-landing.tls.certresolver=${TRAEFIK_CERT_RESOLVER-letsencrypt}"
+        - "traefik.http.routers.${SWI_ENV_NAME}-landing.middlewares=${SWI_ENV_NAME}-swi-source-${SWI_EDGE:-direct},${SWI_ENV_NAME}-swi-sechdrs,${SWI_ENV_NAME}-swi-ratelimit-app-${SWI_EDGE:-direct}"
+        - "traefik.http.services.${SWI_ENV_NAME}-landing.loadbalancer.server.port=80"
+        - "traefik.docker.network=dokploy-network"
+    environment:
+      - LANDING_ORIGIN=${SWI_LANDING_ORIGIN:-https://svalbard-watch.github.io/swi-landing}
+    command:
+      - sh
+      - -c
+      - |
+        mkdir -p /var/cache/nginx/landing && chown -R nginx:nginx /var/cache/nginx/landing
+        cat > /etc/nginx/conf.d/default.conf <<'EOF'
+        proxy_cache_path /var/cache/nginx/landing levels=1:2 keys_zone=landing:1m max_size=50m inactive=60d use_temp_path=off;
+        log_format landing '$$time_iso8601 $$request_method $$uri $$status $$body_bytes_sent '
+                           'cache=$$upstream_cache_status upstream=$$upstream_status time=$$upstream_response_time';
+
+        server {
+          listen 80;
+          server_tokens off;
+          absolute_redirect off;
+          resolver 127.0.0.11 valid=60s ipv6=off;
+          access_log /dev/stdout landing;
+          error_log /dev/stderr crit;
+
+          gzip on;
+          gzip_proxied any;
+          gzip_vary on;
+          gzip_types text/css application/javascript text/javascript image/svg+xml;
+
+          proxy_http_version 1.1;
+          proxy_pass_request_headers off;
+          proxy_pass_request_body off;
+          proxy_set_header Connection "";
+          proxy_set_header Host $$proxy_host;
+          proxy_ssl_server_name on;
+          proxy_ssl_name $$proxy_host;
+          proxy_ssl_verify on;
+          # nginx's default of 1 refuses GitHub's longer certificate chain.
+          proxy_ssl_verify_depth 3;
+          proxy_ssl_trusted_certificate /etc/ssl/certs/ca-certificates.crt;
+          proxy_connect_timeout 5s;
+          proxy_read_timeout 10s;
+
+          # Kept for 5 minutes, and as long as GitHub does not answer or has lost the page.
+          proxy_cache landing;
+          proxy_cache_key $$uri;
+          proxy_cache_valid 200 5m;
+          proxy_cache_lock on;
+          proxy_cache_use_stale error timeout updating http_403 http_404 http_429 http_500 http_502 http_503 http_504;
+          proxy_ignore_headers Cache-Control Expires Set-Cookie Vary;
+          proxy_intercept_errors on;
+          error_page 403 404 429 500 502 503 504 =503 @unavailable;
+
+          proxy_hide_header Cache-Control;
+          proxy_hide_header Expires;
+          proxy_hide_header Set-Cookie;
+          proxy_hide_header Access-Control-Allow-Origin;
+          proxy_hide_header Strict-Transport-Security;
+          proxy_hide_header Age;
+          proxy_hide_header Via;
+          proxy_hide_header X-Served-By;
+          proxy_hide_header X-Cache;
+          proxy_hide_header X-Cache-Hits;
+          proxy_hide_header X-Timer;
+          proxy_hide_header X-Fastly-Request-ID;
+          proxy_hide_header X-GitHub-Request-Id;
+          proxy_hide_header X-Proxy-Cache;
+          proxy_hide_header X-Origin-Cache;
+          proxy_hide_header X-GitHub-Edge-Region;
+          proxy_hide_header Vary;
+
+          location = /nginx-health { access_log off; default_type text/plain; return 200 "ok"; }
+
+          # Never kept by browsers: the same address serves the app after the launch.
+          location = / {
+            limit_except GET { deny all; }
+            set $$landing_page "@LANDING_ORIGIN@/";
+            proxy_pass $$landing_page;
+            add_header Cache-Control "no-store" always;
+            add_header X-Swi-Landing "1" always;
+          }
+
+          location ~ "^/landing-assets/[A-Za-z0-9._/-]+$$" {
+            limit_except GET { deny all; }
+            set $$landing_page "@LANDING_ORIGIN@$$uri";
+            proxy_pass $$landing_page;
+            add_header Cache-Control "public, max-age=300";
+          }
+
+          location @unavailable {
+            default_type text/plain;
+            add_header Cache-Control "no-store" always;
+            add_header X-Swi-Landing "1" always;
+            return 503 "Svalbard Watch is not open yet.";
+          }
+
+          # Everything else, the app's own paths and APIs included.
+          location / {
+            add_header Cache-Control "no-store" always;
+            add_header X-Swi-Landing "1" always;
+            return 302 /;
+          }
+        }
+        EOF
+        case "$$LANDING_ORIGIN" in *[!A-Za-z0-9:/._-]*) echo "SWI_LANDING_ORIGIN has unexpected characters" >&2; exit 1;; esac
+        sed -i "s|@LANDING_ORIGIN@|$$LANDING_ORIGIN|g" /etc/nginx/conf.d/default.conf
+        exec nginx -g 'daemon off;'
+    volumes:
+      - landing-cache:/var/cache/nginx/landing
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q -O /dev/null http://127.0.0.1/nginx-health || exit 1"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+    networks:
+      - dokploy-network
+
 volumes:
+  landing-cache:
+
   titiler-cache:
 
   esri-cache:

@@ -5,7 +5,7 @@
 # tag with the same shape as the pinned one (same prefix, suffix and number of numeric
 # parts - so `7.4-alpine` only moves to `X.Y-alpine`, `3.0.6` only to `X.Y.Z`).
 
-# Images never to touch, e.g. while a known-bad release is out.
+# Images, or config_refs variables, never to touch, e.g. while a known-bad release is out.
 ignore: []
 
 images:
@@ -19,3 +19,11 @@ images:
     release_notes_repo: redis/redis
   traefik:
     release_notes_repo: traefik/traefik
+
+# Configuration repositories a service checks out at a commit set in its environment. The
+# updater moves the commit to the head of `branch` when that head is ahead of it (never back,
+# never across a rewritten branch), and commits it to staging like an internal image bump.
+config_refs:
+  SWI_MAPPROXY_CONFIG_REF:
+    repo: svalbard-watch/swi-mapproxy-configuration
+    branch: main

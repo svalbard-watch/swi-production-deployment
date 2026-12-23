@@ -513,6 +513,7 @@ def realign(rollback_release):
         update_info.write_baseline(version_data)
     baseline = update_info.load_baseline()
     baseline["release"] = rollback_release
+    baseline.pop("prerelease", None)  # the rollback release has a number of its own
     write_text(update_info.BASELINE_PATH, json.dumps(baseline, indent=2))  # as update-info.py writes it
     placeholder = update_info.bump_release_version(rollback_release, "patch")
     version_data["release"] = placeholder

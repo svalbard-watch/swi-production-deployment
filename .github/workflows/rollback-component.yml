@@ -37,6 +37,7 @@ on:
           - CRON_AAforecast_cache
           - elevation_api
           - frontend
+          - landing-proxy
       version:
         description: "Service: the tag; full deployment: the release X.Y.Z (empty: the last older one)"
         type: string
