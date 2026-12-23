@@ -14,11 +14,11 @@
     },
     "swi-avalanche-caching": {
       "url": "https://github.com/svalbard-watch/swi-avalanche-caching",
-      "version": "0.3.4"
+      "version": "0.3.5"
     },
     "swi-metobs-backend": {
       "url": "https://github.com/svalbard-watch/swi-metobs-backend",
-      "version": "3.6.5"
+      "version": "3.6.6"
     },
     "swi-titiller": {
       "url": "https://github.com/svalbard-watch/swi-titiller",
@@ -30,7 +30,7 @@
     },
     "swi-aromearctic-caching": {
       "url": "https://github.com/svalbard-watch/swi-aromearctic-caching",
-      "version": "0.2.3"
+      "version": "0.3.0"
     },
     "swi-elevationapi": {
       "url": "https://github.com/svalbard-watch/swi-elevationapi",
@@ -38,7 +38,7 @@
     },
     "swi-frontend": {
       "url": "https://github.com/svalbard-watch/swi-frontend",
-      "version": "2.15.1"
+      "version": "2.16.0"
     }
   }
 }

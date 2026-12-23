@@ -248,7 +248,7 @@ services:
       - internal
 
   CRON_avalanche_cache:
-    image: ghcr.io/svalbard-watch/swi-avalanche-caching:0.3.4
+    image: ghcr.io/svalbard-watch/swi-avalanche-caching:0.3.5
     logging: *swi-logging
     cap_drop: [ALL]
     deploy:
@@ -279,7 +279,7 @@ services:
     # merged. Once it merges and a new image is released, switch this healthcheck to
     # /ready so Swarm's start-first rolling update actually gates on real readiness
     # instead of bare liveness.
-    image: ghcr.io/svalbard-watch/swi-metobs-backend:3.6.5
+    image: ghcr.io/svalbard-watch/swi-metobs-backend:3.6.6
     logging: *swi-logging
     cap_drop: [ALL]
     read_only: true
@@ -629,7 +629,7 @@ services:
   # Cache AROME-Arctic weather forecasts. Prod: cron at 01:30, 07:30, 13:30, 19:30 UTC
   # via a Dokploy Schedule, same DOCKER_CRON stay-alive pattern as above.
   CRON_AAforecast_cache:
-    image: ghcr.io/svalbard-watch/swi-aromearctic-caching:0.2.3
+    image: ghcr.io/svalbard-watch/swi-aromearctic-caching:0.3.0
     logging: *swi-logging
     cap_drop: [ALL]
     deploy:
@@ -746,7 +746,7 @@ services:
   # swi-gate (basic auth, staging) and swi-open (no-op, production default).
 
   frontend:
-    image: ghcr.io/svalbard-watch/swi-frontend:2.15.1
+    image: ghcr.io/svalbard-watch/swi-frontend:2.16.0
     logging: *swi-logging
     cap_drop: [ALL]
     read_only: true
