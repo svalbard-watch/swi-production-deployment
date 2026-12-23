@@ -108,7 +108,7 @@ jobs:
         if: >-
           github.ref_name != 'pre-prod' && !startsWith(github.ref_name, 'rollback/') &&
           (steps.run-script.outputs.version-updated == 'true' || steps.update_date.outputs.date_updated == 'true')
-        uses: EndBug/add-and-commit@a94899bca583c204427a224a7af87c02f9b325d5 # v9
+        uses: EndBug/add-and-commit@cc9c08ba6c8df3b93a8f2db63e89b98368ae2ae8 # v11.1.1
         with:
           add: "info/version.json"
           author_name: ${{ steps.who.outputs.name }}
