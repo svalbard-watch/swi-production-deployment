@@ -98,7 +98,7 @@ curl -k -I -H "Origin: https://example.com" https://portal.localhost/api/health
 
 Look for `access-control-allow-origin` in the response headers of each. A missing header on
 one route (and present on the others) usually means that service's Traefik CORS middleware
-label isn't applied to its router — check the `traefik.http.routers.<name>.middlewares=`
+label isn't applied to its router — check the `traefik.http.routers.${SWI_ENV_NAME}-<name>.middlewares=`
 label includes the `*cors` middleware for that service in `stack.yml`.
 
 A preflight shows what the Traefik CORS middlewares allow: only `GET,HEAD,OPTIONS`, and no

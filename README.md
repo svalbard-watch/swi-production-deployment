@@ -162,11 +162,21 @@ the difference.
 
 | | Production | Staging |
 |---|---|---|
+| Name (required) | `SWI_ENV_NAME=prod` | `SWI_ENV_NAME=preprod` |
 | Replicas | defaults (3 / 3 / 3) | `SWI_MAPPROXY_REPLICAS=1`, `SWI_TITILER_REPLICAS=1` (metobs stays 3) |
 | Password | none (`SWI_AUTH_MIDDLEWARE` unset, no-op `swi-open`) | `SWI_AUTH_MIDDLEWARE=swi-gate` + `SWI_BASICAUTH_USERS` (HTTP basic auth on every public router) |
 
 Both serve everything on `SWI_FRONTEND_HOST`, split by path (see the top of `stack.yml`), so
 one DNS record per environment is enough and one basic-auth login covers the whole app.
+
+**On one server.** Production and staging share the server, its Traefik and `dokploy-network`:
+
+- `SWI_ENV_NAME` starts the name of every Traefik router, service and middleware
+  (`prod-frontend`, `preprod-frontend`). Traefik drops a router that two stacks define under one
+  name, so the two values must differ. Changing it on a running stack interrupts the routes for
+  a moment, until every service has its new labels.
+- On `dokploy-network`, a service name such as `met-public-api` can answer from either stack.
+  The frontend uses the `int-*` aliases instead, which exist only on its own `internal` network.
 
 ### Tile caching
 
