@@ -100,7 +100,7 @@ docker swarm leave --force   # only if you ran `docker swarm init` just for this
 | map-service | `mapproxy-server`, `CRON_seaice_cache`, `CRON_avalanche_cache` | `swi-mapproxy`, `swi-mapcache-seaice`, `swi-avalanche-caching` |
 | met-service | `met-public-api`, `met-tilling-api`, `CRON_metobs_cache`, `CRON_AAforecast_cache` | `swi-metobs-backend`, `swi-titiller`, `swi-metobs-caching`, `swi-aromearctic-caching` |
 | elevation-service | `elevation_api` | `swi-elevationapi` |
-| frontend | `frontend` | `swi-frontend` |
+| frontend | `frontend`, `landing-proxy` | `swi-frontend`, `swi-landing` (GitHub Pages) |
 
 Plus a shared `redis` used by both mapproxy (tile cache) and met-public-api (response
 cache). Usage statistics go to Umami, a separate Dokploy app (`umani-production-deployment`):
@@ -177,6 +177,29 @@ one DNS record per environment is enough and one basic-auth login covers the who
   a moment, until every service has its new labels.
 - On `dokploy-network`, a service name such as `met-public-api` can answer from either stack.
   The frontend uses the `int-*` aliases instead, which exist only on its own `internal` network.
+
+### Before the launch: the countdown page
+
+`SWI_ACCESS_RULE` is a Traefik rule that decides who reaches the app. While it is set, only the
+matching addresses do. Everyone else gets the countdown page of
+[swi-landing](https://github.com/svalbard-watch/swi-landing), and every other path, APIs and
+tiles included, redirects to it:
+
+```sh
+SWI_ACCESS_RULE='ClientIP(`203.0.113.7`) || ClientIP(`198.51.100.20`)'
+```
+
+- **Launch:** remove the variable and redeploy. Open countdown pages switch to the app by
+  themselves. To close again, set it back and redeploy.
+- **Addresses** are entered only in Dokploy. Home addresses change without notice: whoever is
+  suddenly locked out needs their new address added.
+- **`landing-proxy`** (nginx) fetches the page from GitHub Pages, sends GitHub nothing about the
+  visitor, and keeps the page for 5 minutes, or longer if GitHub does not answer. A new version
+  of the page shows after up to 5 minutes.
+- **It fails closed:** if `landing-proxy` is down, visitors get an error, not the app.
+- It needs DNS only: behind Cloudflare's proxy, `ClientIP` sees Cloudflare's address, so nobody
+  reaches the app.
+- With `SWI_ACCESS_RULE` unset, `landing-proxy` runs but no visitor reaches it.
 
 ### Tile caching
 
@@ -326,7 +349,7 @@ behind it are kept at most 30 days.
 
 Docker caps container logs by size, not age, so the 30 days rest on their content. Traefik
 reaches every service from its own address, so no container sees a visitor's address. The
-nginx access logs (`titiler-cache`, `esri-cache`, and `swi-elevationapi`'s image) record only
+nginx access logs (`titiler-cache`, `esri-cache`, `landing-proxy`, and `swi-elevationapi`'s image) record only
 time, method, path without query, status and timings. `tests/test_stack_logging.py` fails
 if a service loses its cap or an nginx log gains the address, user agent, referrer or query.
 

@@ -73,6 +73,7 @@ def traefik(env=None):
 def public_routers(env=None):
     routers, middlewares = traefik(env)
     routers.pop("swi-deny")
+    routers.pop("landing")  # AccessTest
     return routers, middlewares
 
 
@@ -113,6 +114,47 @@ class EnvironmentsTest(unittest.TestCase):
         for line in backends:
             with self.subTest(line):
                 self.assertIn(re.search(r"http://([\w-]+)", line).group(1), private)
+
+
+class AccessTest(unittest.TestCase):
+    """SWI_ACCESS_RULE: who reaches the app before the launch."""
+
+    def test_everyone_reaches_the_app_until_a_rule_is_set(self):
+        routers, _ = public_routers()
+        for name, router in routers.items():
+            with self.subTest(name):
+                self.assertIn(f"Host(`{HOST}`) && (PathPrefix(`/`))", router["rule"])
+
+    def test_the_rule_guards_every_route_of_the_app(self):
+        rule = "ClientIP(`198.51.100.7`) || ClientIP(`203.0.113.9`)"
+        routers, _ = public_routers({"SWI_ACCESS_RULE": rule})
+        self.assertEqual(len(routers), 2 * len(ROUTERS))
+        for name, router in routers.items():
+            with self.subTest(name):
+                self.assertTrue(router["rule"].startswith(f"Host(`{HOST}`) && ({rule})"))
+
+    def test_the_landing_page_takes_only_what_is_left(self):
+        for env in ({}, {"SWI_ACCESS_RULE": "ClientIP(`198.51.100.7`)", "SWI_AUTH_MIDDLEWARE": "swi-gate"}):
+            routers, _ = traefik(env)
+            landing = routers.pop("landing")
+            with self.subTest(env=env):
+                self.assertEqual(landing["rule"], f"Host(`{HOST}`)")
+                self.assertNotIn("swi-gate", landing["middlewares"])
+                self.assertIn("swi-sechdrs", landing["middlewares"])
+                self.assertIn("swi-ratelimit-app-direct", landing["middlewares"])
+                self.assertLess(
+                    int(landing["priority"]),
+                    min(int(router["priority"]) for router in routers.values()),
+                )
+
+    def test_github_learns_nothing_about_the_visitor(self):
+        services = yaml.safe_load((ROOT / "stack.yml").read_text(encoding="utf-8"))["services"]
+        config = services["landing-proxy"]["command"][-1]
+        self.assertIn("proxy_pass_request_headers off;", config)
+        self.assertIn("proxy_pass_request_body off;", config)
+        self.assertEqual(
+            re.findall(r"proxy_set_header (\S+)", config), ["Connection", "Host"]
+        )
 
 
 class RoutesTest(unittest.TestCase):
