@@ -398,7 +398,9 @@ The backend's own README lists every variable and how it stays within GitHub's r
    changed on this one), creates a `release/X.Y.Z` branch as a pure historical
    marker (never touched again after creation), syncs `pre-prod` to match what just shipped,
    and cuts the next `staging/X.Y.Z+1` cycle - all with no manual steps beyond the two
-   promotion-PR merges.
+   promotion-PR merges. After an alpha or beta, the next cycle is `staging/X.Y.Z` again and
+   keeps that number whatever changes in it: `3.0.0-alpha1` is followed by `3.0.0` (or, with
+   `/alpha`, by `3.0.0-alpha2`).
 
 The bot work in these steps (opening the promotion PRs, the `[BOT] Update services version`
 commits, the new staging branch, the pre-prod sync after a release) is done by the

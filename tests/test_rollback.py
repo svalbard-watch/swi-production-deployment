@@ -331,6 +331,13 @@ def test_realign_keeps_a_bigger_bump(staging):
     assert json.loads((staging / "info/version.json").read_text())["release"] == "3.1.0"
 
 
+def test_realign_ends_the_cycle_that_followed_an_alpha(staging):
+    path = staging / "info/.release-baseline.json"
+    path.write_text(json.dumps(json.loads(path.read_text()) | {"prerelease": True}))
+    assert rollback.realign("3.0.1") == "staging/3.0.2"
+    assert "prerelease" not in json.loads(path.read_text())
+
+
 def test_realign_without_a_baseline(staging):
     (staging / "info/.release-baseline.json").unlink()
     rollback.realign("3.0.1")
