@@ -151,21 +151,25 @@ when the runs stop, even if a failed run leaves the old data online: `SWI_METOBS
 `SWI_AAFORECAST_MONITORING_ENDPOINT`, `SWI_AVALANCHE_MONITORING_ENDPOINT` and
 `SWI_SEAICE_MONITORING_ENDPOINT`. Unset, the job runs without one.
 
-Create one monitor per job and per environment, as a check that expects a ping, and put its URL in the
-Dokploy variables. Settings that alert on the first missed run:
+Create one monitor per job and per environment, and put its URL in the Dokploy variables. In Cronitor (now
+Monitor.io) or OneUptime, make it a cron job monitor with the schedule set in Dokploy (UTC). In another
+service, use a check that expects a call at that interval. Settings that alert on the first bad run:
 
-| Monitor | Expected every | Grace time | When the job calls it |
+| Monitor | Schedule | Grace time | What the job reports |
 |---|---|---|---|
-| observations (`CRON_metobs_cache`) | 10 minutes | 20 minutes | after a run that reached at least one station; from the release with svalbard-watch/swi-metobs-caching#63 |
-| AROME forecast (`CRON_AAforecast_cache`) | 6 hours | 1 hour | after a run that wrote every product |
-| avalanche (`CRON_avalanche_cache`) | 24 hours | 2 hours | at the start (`?state=run`), then `?state=complete` or `?state=fail&msg=...` |
-| sea ice (`CRON_seaice_cache`) | 18 hours | 3 hours | after each run while the chart is today's, or Friday's at the weekend |
+| observations (`CRON_metobs_cache`) | every 10 minutes | 20 minutes | success, when a run reached at least one station (from the release with svalbard-watch/swi-metobs-caching#63) |
+| AROME forecast (`CRON_AAforecast_cache`) | 01:30, 07:30, 13:30, 19:30 UTC | 1 hour | success, when a run wrote every product |
+| avalanche (`CRON_avalanche_cache`) | daily | 1 hour | start, then success or failure |
+| sea ice (`CRON_seaice_cache`) | as in Dokploy | 1 hour | start, then success or failure; an older chart than the latest one due is a failure |
 
-- **Avalanche:** the monitoring service must understand `state`. One that counts any call as a success
-  also counts the `run` call, so a failing job never raises an alert.
-- **Sea ice:** there are no calls from midnight UTC until the day's chart is published in the afternoon,
-  hence the 18 hours. A weekday without a chart, such as a public holiday, raises an alert although the
-  job works.
+- **Avalanche and sea ice** report starts and failures only to Cronitor and OneUptime, from the releases
+  with svalbard-watch/swi-avalanche-caching#62 and svalbard-watch/swi-mapcache-seaice#42. Before those, do
+  not set the avalanche URL: a monitoring service that is down stops the job. Any other service gets
+  successes only, so the missing call raises the alert.
+- **OneUptime:** the Cron Job monitor needs a version with OneUptime/oneuptime#12127. Without it, use an
+  Incoming Request monitor, which gets the successes.
+- **Sea ice:** charts come out on weekdays at 15:00 UTC. Schedule a run after the chart is normally out. A
+  weekday without a chart, such as a public holiday, raises an alert although the job works.
 - **Alerts** go to at least two people. Test each monitor once: pause its schedule in Dokploy, wait for
   the alert, then start the schedule again.
 
