@@ -59,7 +59,7 @@ docker stack ps swi
 Everything is on one host, split by path:
 
 - App: `https://portal.localhost/`
-- MapProxy: `https://portal.localhost/mapserver/`
+- MapProxy: `https://portal.localhost/mapserver/wmts/1.0.0/WMTSCapabilities.xml`
 - Met observations API: `https://portal.localhost/api/health` and `/api/docs`; the data is
   under `/api/v3/`
 - Titiller (tiles): `https://portal.localhost/tiles/health`
@@ -209,6 +209,25 @@ exception: they go through the `mapproxy-revalidate` router, which leaves MapPro
 headers in place. That needs a `swi-mapproxy` image that sends `Cache-Control: no-cache`
 and an `ETag` for them; an older one lets browsers keep them for 72 hours.
 
+### Public paths
+
+Traefik only passes `GET`, `HEAD` and `OPTIONS` requests to the services, and only on these paths.
+Anything else under `/mapserver/`, `/tiles/`, `/oeapi/` or `/api/v3/` gets a 404 (the `swi-refuse`
+router). A service that is down also answers 404 on its paths, except `/api/v3/` (502).
+
+| Service | Paths |
+|---|---|
+| MapProxy | `/mapserver/wmts/...`, `/mapserver/service` (also `ows`, `wms`), `/mapserver/metadata/<layer>/legend.html` and `.json` |
+| Titiler | `/tiles/tiles/WebMercatorQuad/{z}/{x}/{y}`, `/tiles/point/{lon},{lat}`, `/tiles/health`, `/tiles/openapi.json` |
+| Elevation | `/oeapi/v1/svalbard`, `/oeapi/v1/lookup` |
+| Met observations | `/api/v3/...`, `/api/docs`, `/api/openapi.json`, `/api/health` |
+
+A new endpoint outside these paths needs a change to its router's rule in `stack.yml`, and a line in
+`PublicPathsTest` (`tests/test_stack_routes.py`).
+
+In QGIS, add the WMTS as `https://<host>/mapserver/wmts/1.0.0/WMTSCapabilities.xml`. Tiles asked for
+through `/mapserver/service` count towards the lower WMS limit below.
+
 ### Rate limits
 
 Every public route is limited per visitor (an IPv4 address or an IPv6 /64), with 429 above the
@@ -218,6 +237,7 @@ limit. The defaults are sized for about 60 students working behind one address:
 |---|---|---|---|---|---|
 | tiles | `/mapserver/`, `/tiles/` | 300 | 6000 | 1000 (titiler) | `SWI_RATELIMIT_TILES`, `SWI_INFLIGHT_TILES` |
 | api | `/api/v3/`, `/oeapi/` | 60 | 600 | 200 | `SWI_RATELIMIT`, `SWI_INFLIGHT_API` |
+| costly | `/api/v3/point-forecast/` (forecasts, soundings, NetCDF), WMS (`/mapserver/service`) | 10 | 300 | 100 | `SWI_RATELIMIT_COSTLY`, `SWI_INFLIGHT_COSTLY` |
 | app | the frontend | 200 | 6000 | - | `SWI_RATELIMIT_APP` |
 | umami | `/_umami/api/send` | 10 | 120 | - | `SWI_RATELIMIT_UMAMI` |
 | esri | `/esri/` (World Imagery tiles) | 20 | 400 | - | `SWI_RATELIMIT_ESRI` |
