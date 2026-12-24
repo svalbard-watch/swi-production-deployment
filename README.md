@@ -410,6 +410,12 @@ The App also writes the image gate comment and the replies to PR commands. When 
 cannot be made (fork and Dependabot PRs get no secrets), the built-in token writes them, as
 `github-actions[bot]`.
 
+**Dependabot pull requests.** They update the workflows' actions and always open against `main`,
+where the smoke test refuses them as long as a staging promotion is open. Merge them into the
+current cycle instead: on GitHub, **Edit** next to the title, and choose `staging/X.Y.Z` as the
+base. They reach `main` with the release. Do not point Dependabot at `pre-prod`: every merge there
+creates a release candidate.
+
 See `.github/workflows/` for the workflows implementing each step, and
 `traefik-testing/readme.md` for how to exercise the stack locally before relying on the
 smoke test alone.
