@@ -151,6 +151,24 @@ when the runs stop, even if a failed run leaves the old data online: `SWI_METOBS
 `SWI_AAFORECAST_MONITORING_ENDPOINT`, `SWI_AVALANCHE_MONITORING_ENDPOINT` and
 `SWI_SEAICE_MONITORING_ENDPOINT`. Unset, the job runs without one.
 
+Create one monitor per job and per environment, as a check that expects a ping, and put its URL in the
+Dokploy variables. Settings that alert on the first missed run:
+
+| Monitor | Expected every | Grace time | When the job calls it |
+|---|---|---|---|
+| observations (`CRON_metobs_cache`) | 10 minutes | 20 minutes | after a run that reached at least one station; from the release with svalbard-watch/swi-metobs-caching#63 |
+| AROME forecast (`CRON_AAforecast_cache`) | 6 hours | 1 hour | after a run that wrote every product |
+| avalanche (`CRON_avalanche_cache`) | 24 hours | 2 hours | at the start (`?state=run`), then `?state=complete` or `?state=fail&msg=...` |
+| sea ice (`CRON_seaice_cache`) | 18 hours | 3 hours | after each run while the chart is today's, or Friday's at the weekend |
+
+- **Avalanche:** the monitoring service must understand `state`. One that counts any call as a success
+  also counts the `run` call, so a failing job never raises an alert.
+- **Sea ice:** there are no calls from midnight UTC until the day's chart is published in the afternoon,
+  hence the 18 hours. A weekday without a chart, such as a public holiday, raises an alert although the
+  job works.
+- **Alerts** go to at least two people. Test each monitor once: pause its schedule in Dokploy, wait for
+  the alert, then start the schedule again.
+
 To see a stuck job: `docker service ps <stack>_CRON_metobs_cache` shows the replaced tasks, and
 `docker inspect` on the container shows the healthcheck message (for example "run active for 640s, longer
 than SWI_CRON_MAX_SECONDS=600").
