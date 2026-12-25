@@ -336,7 +336,7 @@ services:
         - "traefik.http.middlewares.${SWI_ENV_NAME}-metobs-stripprefix.stripprefix.prefixes=/api"
 
         - "traefik.http.routers.${SWI_ENV_NAME}-metobs.priority=20"
-        - "traefik.http.routers.${SWI_ENV_NAME}-metobs.middlewares=${SWI_ENV_NAME}-swi-source-${SWI_EDGE:-direct},${SWI_ENV_NAME}-swi-sechdrs,${SWI_ENV_NAME}-swi-ratelimit-api-${SWI_EDGE:-direct},${SWI_ENV_NAME}-swi-inflight-api-${SWI_EDGE:-direct},${SWI_ENV_NAME}-${SWI_AUTH_MIDDLEWARE:-swi-open},${SWI_ENV_NAME}-metobs-stripprefix"
+        - "traefik.http.routers.${SWI_ENV_NAME}-metobs.middlewares=${SWI_ENV_NAME}-swi-source-${SWI_EDGE:-direct},${SWI_ENV_NAME}-swi-compress,${SWI_ENV_NAME}-swi-sechdrs,${SWI_ENV_NAME}-swi-ratelimit-api-${SWI_EDGE:-direct},${SWI_ENV_NAME}-swi-inflight-api-${SWI_EDGE:-direct},${SWI_ENV_NAME}-${SWI_AUTH_MIDDLEWARE:-swi-open},${SWI_ENV_NAME}-metobs-stripprefix"
         # Institution networks: same route, higher limits.
         - "traefik.http.routers.${SWI_ENV_NAME}-metobs-inst.rule=Host(`${SWI_FRONTEND_HOST?Variable not set}`) && (${SWI_ACCESS_RULE:-PathPrefix(`/`)}) && (Method(`GET`) || Method(`HEAD`) || Method(`OPTIONS`)) && (PathPrefix(`/api/v3/`) || PathPrefix(`/api/docs`) || Path(`/api/openapi.json`) || Path(`/api/health`)) && (${SWI_INSTITUTION_RULE:-ClientIP(`192.0.2.1`)})"
         - "traefik.http.routers.${SWI_ENV_NAME}-metobs-inst.priority=21"
@@ -344,7 +344,7 @@ services:
         - "traefik.http.routers.${SWI_ENV_NAME}-metobs-inst.tls=true"
         - "traefik.http.routers.${SWI_ENV_NAME}-metobs-inst.tls.certresolver=${TRAEFIK_CERT_RESOLVER-letsencrypt}"
         - "traefik.http.routers.${SWI_ENV_NAME}-metobs-inst.service=${SWI_ENV_NAME}-metobs"
-        - "traefik.http.routers.${SWI_ENV_NAME}-metobs-inst.middlewares=${SWI_ENV_NAME}-swi-source-${SWI_EDGE:-direct},${SWI_ENV_NAME}-swi-sechdrs,${SWI_ENV_NAME}-swi-ratelimit-inst-api,${SWI_ENV_NAME}-swi-inflight-inst-api,${SWI_ENV_NAME}-${SWI_AUTH_MIDDLEWARE:-swi-open},${SWI_ENV_NAME}-metobs-stripprefix"
+        - "traefik.http.routers.${SWI_ENV_NAME}-metobs-inst.middlewares=${SWI_ENV_NAME}-swi-source-${SWI_EDGE:-direct},${SWI_ENV_NAME}-swi-compress,${SWI_ENV_NAME}-swi-sechdrs,${SWI_ENV_NAME}-swi-ratelimit-inst-api,${SWI_ENV_NAME}-swi-inflight-inst-api,${SWI_ENV_NAME}-${SWI_AUTH_MIDDLEWARE:-swi-open},${SWI_ENV_NAME}-metobs-stripprefix"
 
         # Point forecasts, soundings and their NetCDF files: a request that no cache can answer
         # reads MET Norway's server, one at a time, so they get the costly limits.
@@ -354,7 +354,7 @@ services:
         - "traefik.http.routers.${SWI_ENV_NAME}-metobs-costly.tls.certresolver=${TRAEFIK_CERT_RESOLVER-letsencrypt}"
         - "traefik.http.routers.${SWI_ENV_NAME}-metobs-costly.priority=30"
         - "traefik.http.routers.${SWI_ENV_NAME}-metobs-costly.service=${SWI_ENV_NAME}-metobs"
-        - "traefik.http.routers.${SWI_ENV_NAME}-metobs-costly.middlewares=${SWI_ENV_NAME}-swi-source-${SWI_EDGE:-direct},${SWI_ENV_NAME}-swi-sechdrs,${SWI_ENV_NAME}-swi-ratelimit-costly-${SWI_EDGE:-direct},${SWI_ENV_NAME}-swi-inflight-costly-${SWI_EDGE:-direct},${SWI_ENV_NAME}-${SWI_AUTH_MIDDLEWARE:-swi-open},${SWI_ENV_NAME}-metobs-stripprefix"
+        - "traefik.http.routers.${SWI_ENV_NAME}-metobs-costly.middlewares=${SWI_ENV_NAME}-swi-source-${SWI_EDGE:-direct},${SWI_ENV_NAME}-swi-compress,${SWI_ENV_NAME}-swi-sechdrs,${SWI_ENV_NAME}-swi-ratelimit-costly-${SWI_EDGE:-direct},${SWI_ENV_NAME}-swi-inflight-costly-${SWI_EDGE:-direct},${SWI_ENV_NAME}-${SWI_AUTH_MIDDLEWARE:-swi-open},${SWI_ENV_NAME}-metobs-stripprefix"
         # Institution networks: same route, higher limits.
         - "traefik.http.routers.${SWI_ENV_NAME}-metobs-costly-inst.rule=Host(`${SWI_FRONTEND_HOST?Variable not set}`) && (${SWI_ACCESS_RULE:-PathPrefix(`/`)}) && (Method(`GET`) || Method(`HEAD`) || Method(`OPTIONS`)) && PathPrefix(`/api/v3/point-forecast/`) && (${SWI_INSTITUTION_RULE:-ClientIP(`192.0.2.1`)})"
         - "traefik.http.routers.${SWI_ENV_NAME}-metobs-costly-inst.priority=31"
@@ -362,7 +362,7 @@ services:
         - "traefik.http.routers.${SWI_ENV_NAME}-metobs-costly-inst.tls=true"
         - "traefik.http.routers.${SWI_ENV_NAME}-metobs-costly-inst.tls.certresolver=${TRAEFIK_CERT_RESOLVER-letsencrypt}"
         - "traefik.http.routers.${SWI_ENV_NAME}-metobs-costly-inst.service=${SWI_ENV_NAME}-metobs"
-        - "traefik.http.routers.${SWI_ENV_NAME}-metobs-costly-inst.middlewares=${SWI_ENV_NAME}-swi-source-${SWI_EDGE:-direct},${SWI_ENV_NAME}-swi-sechdrs,${SWI_ENV_NAME}-swi-ratelimit-inst-costly,${SWI_ENV_NAME}-swi-inflight-inst-costly,${SWI_ENV_NAME}-${SWI_AUTH_MIDDLEWARE:-swi-open},${SWI_ENV_NAME}-metobs-stripprefix"
+        - "traefik.http.routers.${SWI_ENV_NAME}-metobs-costly-inst.middlewares=${SWI_ENV_NAME}-swi-source-${SWI_EDGE:-direct},${SWI_ENV_NAME}-swi-compress,${SWI_ENV_NAME}-swi-sechdrs,${SWI_ENV_NAME}-swi-ratelimit-inst-costly,${SWI_ENV_NAME}-swi-inflight-inst-costly,${SWI_ENV_NAME}-${SWI_AUTH_MIDDLEWARE:-swi-open},${SWI_ENV_NAME}-metobs-stripprefix"
     healthcheck:
       test: ["CMD-SHELL", "curl -sSf 'http://127.0.0.1:${SWI_METOBS_INTERNAL_PORT:-8085}/health' >/dev/null || exit 1"]
       interval: 60s
@@ -753,7 +753,7 @@ services:
 
         # Apply middlewares
         - "traefik.http.routers.${SWI_ENV_NAME}-oeapi.priority=20"
-        - "traefik.http.routers.${SWI_ENV_NAME}-oeapi.middlewares=${SWI_ENV_NAME}-swi-source-${SWI_EDGE:-direct},${SWI_ENV_NAME}-oeapicors,${SWI_ENV_NAME}-swi-sechdrs,${SWI_ENV_NAME}-swi-ratelimit-api-${SWI_EDGE:-direct},${SWI_ENV_NAME}-swi-inflight-api-${SWI_EDGE:-direct},${SWI_ENV_NAME}-${SWI_AUTH_MIDDLEWARE:-swi-open},${SWI_ENV_NAME}-rewrite-oeapi,${SWI_ENV_NAME}-oeapistrip"
+        - "traefik.http.routers.${SWI_ENV_NAME}-oeapi.middlewares=${SWI_ENV_NAME}-swi-source-${SWI_EDGE:-direct},${SWI_ENV_NAME}-swi-compress,${SWI_ENV_NAME}-oeapicors,${SWI_ENV_NAME}-swi-sechdrs,${SWI_ENV_NAME}-swi-ratelimit-api-${SWI_EDGE:-direct},${SWI_ENV_NAME}-swi-inflight-api-${SWI_EDGE:-direct},${SWI_ENV_NAME}-${SWI_AUTH_MIDDLEWARE:-swi-open},${SWI_ENV_NAME}-rewrite-oeapi,${SWI_ENV_NAME}-oeapistrip"
         # Institution networks: same route, higher limits.
         - "traefik.http.routers.${SWI_ENV_NAME}-oeapi-inst.rule=Host(`${SWI_FRONTEND_HOST?Variable not set}`) && (${SWI_ACCESS_RULE:-PathPrefix(`/`)}) && (Method(`GET`) || Method(`HEAD`) || Method(`OPTIONS`)) && PathRegexp(`^/oeapi/v1/(svalbard|lookup)$$`) && (${SWI_INSTITUTION_RULE:-ClientIP(`192.0.2.1`)})"
         - "traefik.http.routers.${SWI_ENV_NAME}-oeapi-inst.priority=21"
@@ -761,7 +761,7 @@ services:
         - "traefik.http.routers.${SWI_ENV_NAME}-oeapi-inst.tls=true"
         - "traefik.http.routers.${SWI_ENV_NAME}-oeapi-inst.tls.certresolver=${TRAEFIK_CERT_RESOLVER-letsencrypt}"
         - "traefik.http.routers.${SWI_ENV_NAME}-oeapi-inst.service=${SWI_ENV_NAME}-oeapi"
-        - "traefik.http.routers.${SWI_ENV_NAME}-oeapi-inst.middlewares=${SWI_ENV_NAME}-swi-source-${SWI_EDGE:-direct},${SWI_ENV_NAME}-oeapicors,${SWI_ENV_NAME}-swi-sechdrs,${SWI_ENV_NAME}-swi-ratelimit-inst-api,${SWI_ENV_NAME}-swi-inflight-inst-api,${SWI_ENV_NAME}-${SWI_AUTH_MIDDLEWARE:-swi-open},${SWI_ENV_NAME}-rewrite-oeapi,${SWI_ENV_NAME}-oeapistrip"
+        - "traefik.http.routers.${SWI_ENV_NAME}-oeapi-inst.middlewares=${SWI_ENV_NAME}-swi-source-${SWI_EDGE:-direct},${SWI_ENV_NAME}-swi-compress,${SWI_ENV_NAME}-oeapicors,${SWI_ENV_NAME}-swi-sechdrs,${SWI_ENV_NAME}-swi-ratelimit-inst-api,${SWI_ENV_NAME}-swi-inflight-inst-api,${SWI_ENV_NAME}-${SWI_AUTH_MIDDLEWARE:-swi-open},${SWI_ENV_NAME}-rewrite-oeapi,${SWI_ENV_NAME}-oeapistrip"
     healthcheck:
       test: ["CMD-SHELL", "curl -sSf 'http://127.0.0.1:5000/v1/svalbard?locations=78.22,15.62' >/dev/null || exit 1"]
       interval: 60s
@@ -820,6 +820,10 @@ services:
         - "traefik.http.middlewares.${SWI_ENV_NAME}-swi-gate.basicauth.users=${SWI_BASICAUTH_USERS:-swi:$$apr1$$invalid$$invalidinvalidinvalid.}"
         - "traefik.http.middlewares.${SWI_ENV_NAME}-swi-gate.basicauth.removeheader=true"
         - "traefik.http.middlewares.${SWI_ENV_NAME}-swi-open.headers.customrequestheaders.X-Swi-Gate=open"
+
+        # The backends answer plain JSON. Only text is listed: images are compressed already, and an
+        # answer that arrives compressed (the wind files) passes through unchanged.
+        - "traefik.http.middlewares.${SWI_ENV_NAME}-swi-compress.compress.includedcontenttypes=application/json,application/geo+json,text/html"
 
         # Security headers shared by all public routers. HSTS defaults to six months;
         # SWI_HSTS_SECONDS=0 omits the STS header (Traefik's behaviour), e.g. local dev with the
