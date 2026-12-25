@@ -1026,6 +1026,11 @@ services:
       - NUXT_PUBLIC_MAP_DEFAULT_OPACITY=${NUXT_PUBLIC_MAP_DEFAULT_OPACITY:-100}
       - NUXT_PUBLIC_MAP_DEFAULT_LOCATION_X=${NUXT_PUBLIC_MAP_DEFAULT_LOCATION_X:-78.2}
       - NUXT_PUBLIC_MAP_DEFAULT_LOCATION_Y=${NUXT_PUBLIC_MAP_DEFAULT_LOCATION_Y:-15.6}
+      # Who hosts this instance, shown in the About panel. No name: nothing is shown.
+      - NUXT_PUBLIC_OPERATOR_NAME=${NUXT_PUBLIC_OPERATOR_NAME:-}
+      - NUXT_PUBLIC_OPERATOR_URL=${NUXT_PUBLIC_OPERATOR_URL:-}
+      - NUXT_PUBLIC_OPERATOR_LOGO=${NUXT_PUBLIC_OPERATOR_LOGO:-}
+      - NUXT_PUBLIC_OPERATOR_LOGO_DARK=${NUXT_PUBLIC_OPERATOR_LOGO_DARK:-}
       - NUXT_PUBLIC_ANALYTICS_WEBSITE_ID=${NUXT_PUBLIC_ANALYTICS_WEBSITE_ID:-}
       # Umami's internal address on dokploy-network (http://swi-umami:3000), not its public URL:
       # the public router drops the visitor-address header (umani-production-deployment).
