@@ -233,7 +233,7 @@ jobs:
             fi
             echo "OK: $name correctly blocks $origin"
           }
-          for svc in "mapproxy https://portal.localhost/mapserver/" "titiller https://portal.localhost/tiles/" "elevationapi https://portal.localhost/oeapi/" "metobs-backend https://portal.localhost/api/health"; do
+          for svc in "mapproxy https://portal.localhost/mapserver/wmts/1.0.0/WMTSCapabilities.xml" "titiller https://portal.localhost/tiles/health" "elevationapi https://portal.localhost/oeapi/v1/svalbard?locations=78.2232,15.6261" "metobs-backend https://portal.localhost/api/health"; do
             # splitting "name url" into $1 and $2 is intended
             # shellcheck disable=SC2086
             set -- $svc
@@ -272,6 +272,26 @@ jobs:
             echo "FAIL: /api paths beyond the listed ones reach metobs"; exit 1
           fi
           echo "OK: every path reaches its service"
+
+      - name: Public paths check
+        # Only the paths and methods in use reach the services; the rest is a 404 from Traefik.
+        run: |
+          set -euo pipefail
+          code() { curl -k -s -o /dev/null -w '%{http_code}' -X "$1" "https://portal.localhost$2"; }
+          expect() { # $1 = status, $2 = method, $3 = path
+            status=$(code "$2" "$3")
+            [ "$status" = "$1" ] || { echo "FAIL: $2 $3 answers $status, expected $1"; exit 1; }
+            echo "OK: $2 $3 -> $status"
+          }
+          expect 200 GET '/mapserver/service?REQUEST=GetCapabilities&SERVICE=WMS'
+          expect 200 GET /tiles/health
+          expect 200 GET /api/v3/point-forecast/models/
+          for path in /mapserver/ /mapserver/demo/ /tiles/info /tiles/statistics /tiles/preview.png /oeapi/ /oeapi/health; do
+            expect 404 GET "$path"
+          done
+          for path in /mapserver/service /tiles/statistics /oeapi/v1/svalbard /api/v3/station-status/; do
+            expect 404 POST "$path"
+          done
 
       - name: Cache headers check
         # Traefik sets the cache lifetime on MapProxy's answers, but not on sea ice and avalanche.
@@ -411,7 +431,7 @@ jobs:
           # new label set once the replacement task is healthy (and polls the Swarm API), so
           # the gate does not appear on every host at the same moment. Wait per URL, not just
           # for the portal, before asserting.
-          for url in https://portal.localhost/ https://portal.localhost/mapserver/ https://portal.localhost/tiles/openapi.json https://portal.localhost/api/health https://portal.localhost/oeapi/ https://portal.localhost/mapserver/metadata/met_icechart/legend.html; do
+          for url in https://portal.localhost/ https://portal.localhost/mapserver/service https://portal.localhost/tiles/openapi.json https://portal.localhost/api/health https://portal.localhost/oeapi/v1/svalbard https://portal.localhost/mapserver/metadata/met_icechart/legend.html; do
             for _ in $(seq 1 60); do
               anon=$(curl -k -s -o /dev/null -w '%{http_code}' "$url")
               [ "$anon" = "401" ] && break
