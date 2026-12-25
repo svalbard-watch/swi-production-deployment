@@ -12,6 +12,35 @@ public endpoints and needs nothing here.
 Both, like `SWI_ESRI_API_KEY` and `SWI_ESRI_TOKEN_SECRET` below, are required in `stack.yml` — if either is missing from `.env`, `docker stack deploy`
 refuses to deploy the stack outright rather than failing silently.
 
+## Register of secrets
+
+Every secret the stack uses: names only, **never a value**, also not in an issue or a pull request. The
+values are in Dokploy's environment, one per environment (production, pre-prod).
+
+| Secret | Used by | What it gives access to | Owner | Expires | Last changed |
+|---|---|---|---|---|---|
+| `SWI_REDIS_PWD` | `redis`, `mapproxy-server`, `met-public-api` | The cache of this stack | _fill in_ | never | _fill in_ |
+| `SWI_METOBS_HOLFUY_API_KEY` | `CRON_metobs_cache` | Holfuy station data | _fill in_ | _fill in_ | _fill in_ |
+| `SWI_METOBS_FROST_API_KEY` | `CRON_metobs_cache` | MET Norway's Frost API | _fill in_ | _fill in_ | _fill in_ |
+| `SWI_ESRI_API_KEY` | `esri-cache` | World Imagery tiles (details below) | _fill in_ | at most 1 year, see the table below | _fill in_ |
+| `SWI_ESRI_TOKEN_SECRET` | `frontend` | Signs the app's tile tokens | _fill in_ | never | _fill in_ |
+| `SWI_GITHUB_TOKEN` (optional) | `met-public-api` | GitHub's public content, with a higher request limit | _fill in_ | _fill in_ | _fill in_ |
+| `SWI_BASICAUTH_USERS` (staging) | Traefik | The password in front of a staging site, as a hash | _fill in_ | never | _fill in_ |
+| `SWI_SEAICE_MONITORING_ENDPOINT`, `SWI_AVALANCHE_MONITORING_ENDPOINT`, `SWI_METOBS_MONITORING_ENDPOINT`, `SWI_AAFORECAST_MONITORING_ENDPOINT` | The four `CRON_*` jobs | The address may contain the monitoring service's key: whoever has it can report a run | _fill in_ | _fill in_ | _fill in_ |
+| `SWI_APP_PRIVATE_KEY` (GitHub Actions, not in the stack) | The workflows of this repository | The project's GitHub App | _fill in_ | never | _fill in_ |
+
+Rules:
+
+- **Change a secret when someone who could read it leaves**, when it may have been seen (a log, a
+  screenshot, a chat), and before it expires. Then update its line here.
+- **Order:** make the new one, put it in Dokploy, redeploy, check, then revoke the old one. Services
+  read `SWI_REDIS_PWD` when they start, so `redis` and the services that use it change together.
+- **A different value in each environment**, so that a leak in pre-prod does not open production.
+- **`SWI_GITHUB_TOKEN`:** a fine-grained token with read access to public repositories only, no other
+  permission, and an expiry date. The backend works without it, with fewer requests an hour.
+- **A new secret** gets its line here in the pull request that adds it to `stack.yml`
+  (`tests/test_secret_register.py` checks this).
+
 ## Esri World Imagery (`SWI_ESRI_API_KEY`)
 
 The World Imagery base layer comes from an ArcGIS Location Platform account, under Esri's
