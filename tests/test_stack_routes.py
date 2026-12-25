@@ -14,8 +14,10 @@ ENV_NAME = "test"
 ROUTERS = {
     "mapproxy-server": ("tiles", False, True),
     "mapproxy-revalidate": ("tiles", False, True),
+    "mapproxy-wms": ("costly", True, True),
     "titiller": ("tiles", True, True),
     "metobs": ("api", True, True),
+    "metobs-costly": ("costly", True, True),
     "oeapi": ("api", True, True),
     "frontend": ("app", False, True),
     "frontend-esri": ("esri", False, True),
@@ -34,7 +36,7 @@ def expand(value, env):
             return env[name]
         return argument if operator in (":-", "-") else ""
 
-    pattern = r"\$\$|\$\{(?P<name>\w+)(?:(?P<operator>:-|-|:\?|\?)(?P<argument>(?:\$\$|[^}])*))?\}"
+    pattern = r"\$\$|\$\{(?P<name>\w+)(?:(?P<operator>:-|-|:\?|\?)(?P<argument>[^}]*))?\}"
     return re.sub(pattern, replace, value)
 
 
@@ -73,6 +75,7 @@ def traefik(env=None):
 def public_routers(env=None):
     routers, middlewares = traefik(env)
     routers.pop("swi-deny")
+    routers.pop("swi-refuse")  # PublicPathsTest
     routers.pop("landing")  # AccessTest
     return routers, middlewares
 
@@ -155,6 +158,134 @@ class AccessTest(unittest.TestCase):
         self.assertEqual(
             re.findall(r"proxy_set_header (\S+)", config), ["Connection", "Host"]
         )
+
+
+def takes(rule, method, path):
+    """Whether a router's rule matches a request. Reads the rule matchers that stack.yml uses."""
+    matchers = {
+        "Host": lambda value: value == HOST,
+        "ClientIP": lambda value: False,
+        "Method": lambda value: value == method,
+        "Path": lambda value: value == path,
+        "PathPrefix": path.startswith,
+        "PathRegexp": lambda value: re.search(value, path) is not None,
+    }
+    expression = re.sub(
+        r"(\w+)\(`([^`]*)`\)", lambda m: str(matchers[m.group(1)](m.group(2))), rule
+    )
+    expression = expression.replace("&&", " and ").replace("||", " or ").replace("!", " not ")
+    if re.sub(r"True|False|and|or|not|[() ]", "", expression):
+        raise ValueError(f"unknown matcher in {rule}")
+    return eval(expression)  # only True, False, and, or, not and parentheses are left
+
+
+def router_for(method, path, env=None):
+    """The router that Traefik picks: the highest priority of those that match."""
+    routers, _ = traefik(env)
+    matching = [name for name, router in routers.items() if takes(router["rule"], method, path)]
+    return max(matching, key=lambda name: int(routers[name]["priority"]))
+
+
+class PublicPathsTest(unittest.TestCase):
+    """The services only get the paths and methods that the app and GIS clients use."""
+
+    USED = {
+        "/mapserver/wmts/1.0.0/WMTSCapabilities.xml": "mapproxy-server",
+        "/mapserver/wmts/nve_slope_steepness/webmercator/9/278/52.png": "mapproxy-server",
+        "/mapserver/metadata/nve_runout_area/legend.html": "mapproxy-server",
+        "/mapserver/wmts/met_icechart/webmercator/3/4/1.png": "mapproxy-revalidate",
+        "/mapserver/metadata/avalanche-forecast-0/legend.json": "mapproxy-revalidate",
+        "/mapserver/service": "mapproxy-wms",
+        "/tiles/tiles/WebMercatorQuad/5/17/4.png": "titiller",
+        "/tiles/point/15.6261,78.2232": "titiller",
+        "/tiles/point/-10.5,78.2232": "titiller",
+        "/tiles/point/15.6261%2C78.2232": "titiller",  # Traefik keeps an encoded comma
+        "/tiles/health": "titiller",
+        "/tiles/openapi.json": "titiller",
+        "/oeapi/v1/svalbard": "oeapi",
+        "/oeapi/v1/lookup": "oeapi",
+        "/api/v3/station-status/": "metobs",
+        "/api/v3/historical/SN99840": "metobs",
+        "/api/v3/forecast/list/": "metobs",
+        "/api/docs": "metobs",
+        "/api/openapi.json": "metobs",
+        "/api/health": "metobs",
+        "/api/v3/point-forecast/aa/surface/timeseries": "metobs-costly",
+        "/api/v3/point-forecast/aa/sounding": "metobs-costly",
+        "/api/v3/point-forecast/aa/surface/nc": "metobs-costly",
+    }
+    UNUSED = (
+        "/mapserver/",
+        "/mapserver/demo/",
+        "/mapserver/wmts/",
+        "/mapserver/metadata/nve_runout_area/other.txt",
+        "/tiles/",
+        "/tiles/info",
+        "/tiles/statistics",
+        "/tiles/preview.png",
+        "/tiles/bbox/10,76,30,81.png",
+        "/tiles/feature.png",
+        "/tiles/WebMercatorQuad/map.html",
+        "/tiles/tiles/WebMercatorQuad/5/17/4.png/more",
+        "/oeapi/",
+        "/oeapi/health",
+        "/oeapi/v1/another",
+    )
+
+    def test_the_paths_in_use_reach_their_service(self):
+        for path, router in self.USED.items():
+            for method in ("GET", "HEAD", "OPTIONS"):
+                with self.subTest(path, method=method):
+                    self.assertEqual(router_for(method, path), router)
+
+    def test_other_paths_and_methods_are_refused(self):
+        for path in self.UNUSED:
+            with self.subTest(path):
+                self.assertEqual(router_for("GET", path), "swi-refuse")
+        for path in self.USED:
+            if path.startswith("/api/") and not path.startswith("/api/v3/"):
+                continue  # no service path: the frontend answers
+            for method in ("POST", "PUT", "PATCH", "DELETE"):
+                with self.subTest(path, method=method):
+                    self.assertEqual(router_for(method, path), "swi-refuse")
+
+    def test_reading_the_api_is_not_a_404_while_it_is_down(self):
+        """Traefik drops the routers of a service without a healthy task. The app takes a 404 from
+        the forecast for an older API, so the frontend must answer then (502)."""
+        routers, _ = traefik()
+        path = "/api/v3/point-forecast/aa/surface/timeseries"
+        left = [name for name, router in routers.items()
+                if not name.startswith("metobs") and takes(router["rule"], "GET", path)]
+        self.assertEqual(set(left), {"frontend", "landing"})
+
+    def test_the_app_keeps_its_own_paths(self):
+        for path in ("/", "/live", "/unis/data.csv", "/api/other", "/tilesets", "/_nuxt/a.js"):
+            with self.subTest(path):
+                self.assertEqual(router_for("GET", path), "frontend")
+
+    def test_the_refusal_is_a_404_behind_the_access_rule(self):
+        rule = "ClientIP(`198.51.100.7`)"
+        routers, middlewares = traefik({"SWI_ACCESS_RULE": rule})
+        refuse = routers["swi-refuse"]
+        self.assertTrue(refuse["rule"].startswith(f"Host(`{HOST}`) && ({rule})"))
+        self.assertEqual(refuse["middlewares"][-1], "swi-refuse-all")
+        options = middlewares["swi-refuse-all"]
+        self.assertEqual(options["ipallowlist.sourcerange"], "255.255.255.255/32")
+        self.assertEqual(options["ipallowlist.rejectstatuscode"], "404")
+        self.assertEqual(router_for("GET", "/tiles/info", {"SWI_ACCESS_RULE": rule}), "landing")
+
+    def test_the_costly_routes_have_lower_limits(self):
+        _, middlewares = traefik()
+        for costly, normal in (
+            ("swi-ratelimit-costly-direct", "swi-ratelimit-api-direct"),
+            ("swi-ratelimit-costly-cloudflare", "swi-ratelimit-api-cloudflare"),
+            ("swi-ratelimit-inst-costly", "swi-ratelimit-inst-api"),
+        ):
+            for option in ("ratelimit.average", "ratelimit.burst"):
+                with self.subTest(costly, option=option):
+                    self.assertLess(
+                        int(middlewares[costly][option]), int(middlewares[normal][option])
+                    )
 
 
 class RoutesTest(unittest.TestCase):

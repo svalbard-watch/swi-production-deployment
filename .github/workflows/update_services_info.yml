@@ -20,7 +20,7 @@ jobs:
       - name: App token (PRs and pushes by the App start CI without an approval)
         id: app
         continue-on-error: true # without it, the built-in token is used (CI then waits for an approval)
-        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
         with:
           client-id: ${{ vars.SWI_APP_CLIENT_ID }}
           private-key: ${{ secrets.SWI_APP_PRIVATE_KEY }}
@@ -49,7 +49,7 @@ jobs:
           token: ${{ steps.app.outputs.token || secrets.GITHUB_TOKEN }}
 
       - name: Set up Python
-        uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
         with:
           python-version: "3.13"
 
@@ -108,7 +108,7 @@ jobs:
         if: >-
           github.ref_name != 'pre-prod' && !startsWith(github.ref_name, 'rollback/') &&
           (steps.run-script.outputs.version-updated == 'true' || steps.update_date.outputs.date_updated == 'true')
-        uses: EndBug/add-and-commit@a94899bca583c204427a224a7af87c02f9b325d5 # v9
+        uses: EndBug/add-and-commit@cc9c08ba6c8df3b93a8f2db63e89b98368ae2ae8 # v11.1.1
         with:
           add: "info/version.json"
           author_name: ${{ steps.who.outputs.name }}
