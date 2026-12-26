@@ -58,9 +58,10 @@
 #     user: Redis now runs as "redis" (uid 999) and cannot read the root-owned dump.rdb that
 #     the old root-run Redis left there, so it would crash-loop on the old volume.
 #   - Capabilities are dropped on every container that does not need them.
-#   - The two read-only APIs and the frontend also get a read-only root filesystem and a RAM
-#     /tmp. The cron jobs and mapproxy write next to their code (logs, clones, temp files),
-#     so they keep a writable root filesystem.
+#   - Every SWI image also gets a read-only root filesystem: it writes only to its named volumes
+#     and to the RAM folders (`type: tmpfs`) listed with them, which are empty after a restart
+#     and count towards the container's memory. The nginx caches still have a writable one: they
+#     write their configuration at start.
 
 # Logs (privacy policy section 3.1: at most 30 days). Docker can only cap container logs by
 # size, so every service keeps at most 3 files of 10 MB, and no container log describes a
@@ -117,7 +118,17 @@ services:
     image: ghcr.io/svalbard-watch/swi-mapproxy:trixie-p3.13-mp8.1.1-0.0.30
     logging: *swi-logging
     cap_drop: [ALL]
+    read_only: true
     volumes:
+      - type: tmpfs
+        target: /tmp
+        tmpfs:
+          size: 268435456
+      # The configuration clone and the generated mapproxy.yaml
+      - type: tmpfs
+        target: /run/mapproxy
+        tmpfs:
+          size: 67108864
       - map-data:/mapproxy/data
       - map-metadata:/mapproxy/metadata
       - tiles-cache:/mapproxy/mbtiles/:rw
@@ -232,6 +243,9 @@ services:
       retries: 3
       start_period: 60s
     environment:
+      # Read by the swi-mapproxy images that can run read-only; older ones write in /mapproxy
+      # and cannot start here.
+      - SWI_MAPPROXY_RUN_DIR=/run/mapproxy
       # The version of swi-mapproxy-configuration (mapproxy.yaml and the layer metadata) the
       # server checks out at start-up: a commit or a tag, never a branch, so a configuration
       # change reaches production through staging and pre-prod like an image bump. Read by
@@ -254,10 +268,20 @@ services:
     image: ghcr.io/svalbard-watch/swi-mapcache-seaice:0.3.4
     logging: *swi-logging
     cap_drop: [ALL]
+    read_only: true
     deploy:
       labels:
         - "traefik.enable=false"
     volumes:
+      - type: tmpfs
+        target: /tmp
+        tmpfs:
+          size: 268435456
+      # The ice chart and the land contour, downloaded again after a restart
+      - type: tmpfs
+        target: /swi/data
+        tmpfs:
+          size: 536870912
       - map-data:/swi/export
       - map-metadata:/swi/metadata
     environment:
@@ -271,15 +295,25 @@ services:
     image: ghcr.io/svalbard-watch/swi-avalanche-caching:0.3.6
     logging: *swi-logging
     cap_drop: [ALL]
+    read_only: true
     deploy:
       labels:
         - "traefik.enable=false"
     volumes:
+      - type: tmpfs
+        target: /tmp
+        tmpfs:
+          size: 1073741824
+      - type: tmpfs
+        target: /swi/maps
+        tmpfs:
+          size: 67108864
       - map-data:/swi/data
       - map-metadata:/swi/metadata
       - aval-raster-cache:/swi/static
     environment:
       - DOCKER_CRON=1
+      - MPLCONFIGDIR=/tmp/matplotlib
       - SWI_CRON_MAX_SECONDS=${SWI_CRON_AVALANCHE_MAX_SECONDS:-300}
       - SWI_AVALANCHE_MONITORING_ENDPOINT=${SWI_AVALANCHE_MONITORING_ENDPOINT}
     networks:
@@ -646,10 +680,24 @@ services:
     image: ghcr.io/svalbard-watch/swi-metobs-caching:0.4.0
     logging: *swi-logging
     cap_drop: [ALL]
+    read_only: true
     deploy:
       labels:
         - "traefik.enable=false"
     volumes:
+      - type: tmpfs
+        target: /tmp
+        tmpfs:
+          size: 268435456
+      # The station configuration: its git clone, and the copy the job reads
+      - type: tmpfs
+        target: /swi/config
+        tmpfs:
+          size: 67108864
+      - type: tmpfs
+        target: /swi/data/__swi-config__
+        tmpfs:
+          size: 67108864
       - met-historical-data:/swi/data/historical:rw
       - met-realtime-data:/swi/data/realtime:rw
     environment:
@@ -670,10 +718,17 @@ services:
     image: ghcr.io/svalbard-watch/swi-aromearctic-caching:0.3.0
     logging: *swi-logging
     cap_drop: [ALL]
+    read_only: true
     deploy:
       labels:
         - "traefik.enable=false"
     volumes:
+      - type: tmpfs
+        target: /tmp
+        tmpfs:
+          size: 268435456
+      # The downloaded forecast, too big for RAM
+      - met-forecast-temp:/swi/temp
       - met-forecast-data:/swi/data/forecast:rw
     environment:
       - DOCKER_CRON=1
@@ -691,23 +746,45 @@ services:
     logging: *swi-logging
     # nginx+uwsgi+supervisor: the master starts as root to drop to an unprivileged
     # user, so keep only those capabilities (port 5000 is unprivileged, so no
-    # NET_BIND_SERVICE). read_only is intentionally NOT set: the upstream Open Topo
-    # Data image's supervisor writes /app/supervisord.log inside its WORKDIR, so a
-    # read-only root needs an image-side change to redirect those logs first
-    # (tracked as a follow-up in swi-elevationapi).
+    # NET_BIND_SERVICE).
     cap_drop: [ALL]
     cap_add: [CHOWN, SETUID, SETGID, DAC_OVERRIDE]
+    read_only: true
     environment:
       # Optional: another DTM archive (the CI smoke test uses the 50 m model). Empty = the 20 m
       # model of the image's datasets.json.
       OTD_URL_SVALBARD: ${SWI_ELEVATION_DTM_URL:-}
     volumes:
       - elevation_data_otd:/data
+      - type: tmpfs
+        target: /tmp
+        tmpfs:
+          size: 268435456
+      - type: tmpfs
+        target: /run
+        tmpfs:
+          size: 8388608
+      - type: tmpfs
+        target: /var/log/nginx
+        tmpfs:
+          size: 67108864
+      - type: tmpfs
+        target: /var/lib/nginx
+        tmpfs:
+          size: 67108864
     # Docker Swarm has no pre_start step, so the DTM is downloaded and prepared by this wrapper
     # before the server (the image's own CMD) starts. prepare-data.sh takes a lock on the shared
     # volume and skips datasets that are already ready, so a restart or another replica does not
     # download again. The healthcheck start_period below must cover the first download.
-    command: ["sh", "-c", "/opt/prepare-data.sh && exec sh /app/docker/run.sh"]
+    # The last lines are the image's own start command (/app/docker/run.sh), with supervisor's
+    # log and pid file in /tmp instead of the read-only /app.
+    command:
+      - sh
+      - -c
+      - >-
+        /opt/prepare-data.sh &&
+        exec env N_UWSGI_THREADS=$$(nproc --all) /usr/bin/supervisord
+        -c /app/docker/supervisord.conf -l /tmp/supervisord.log -j /tmp/supervisord.pid
     deploy:
       replicas: 1
       update_config:
@@ -1196,6 +1273,8 @@ volumes:
     driver: local
 
   met-forecast-data:
+
+  met-forecast-temp:
 
   met-historical-data:
 
