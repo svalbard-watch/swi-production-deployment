@@ -85,7 +85,8 @@ jobs:
           SWI_MAPPROXY_REPLICAS=1
           SWI_TITILER_REPLICAS=1
           SWI_METOBS_REPLICAS=1
-          SWI_REDIS_PWD=smoke-test-password
+          SWI_REDIS_MAPPROXY_PWD=smoke-test-mapproxy
+          SWI_REDIS_METOBS_PWD=smoke-test-metobs
           SWI_FRONTEND_HOST=portal.localhost
           TRAEFIK_CERT_RESOLVER=
           NUXT_PUBLIC_ENDPOINTS_API_UNIS=/unis
