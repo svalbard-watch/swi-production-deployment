@@ -14,7 +14,7 @@ class SecretRegisterTest(unittest.TestCase):
         # Only `${NAME...}` comes from Dokploy; `$${...}` is read inside a container.
         variables = set(re.findall(r"(?<!\$)\$\{(\w+)", stack))
         secrets = {name for name in variables if SECRET.search(name)}
-        self.assertIn("SWI_REDIS_PWD", secrets)
+        self.assertIn("SWI_REDIS_METOBS_PWD", secrets)
 
         text = (ROOT / "API_KEYS.md").read_text(encoding="utf-8")
         section = text.split("## Register of secrets", 1)[1].split("\n## ", 1)[0]

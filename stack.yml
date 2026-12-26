@@ -33,6 +33,15 @@
 #     The frontend therefore calls its backends by their int-* aliases, which exist only on
 #     this stack's own `internal` network.
 #
+# Networks, one per need, so that a service only reaches what it uses (README "Networks"):
+#   dokploy-network  Traefik to the public services; shared with the rest of the server
+#   internal         the frontend to its backends (int-* aliases)
+#   redis            redis with mapproxy-server and met-public-api
+#   titiler          met-tilling-api with titiler-cache
+#   esri             esri-cache with the frontend
+#   jobs             the CRON_* jobs, which only fetch from the internet
+# Volumes, not networks, carry the data from the jobs to the services.
+#
 # Staging vs production is decided purely by environment variables (same file on both):
 #   - SWI_AUTH_MIDDLEWARE=swi-gate (+ SWI_BASICAUTH_USERS) puts HTTP basic auth in front of
 #     every public router. Unset (production) it falls back to the no-op swi-open.
@@ -81,19 +90,32 @@ services:
     image: redis:8.12-alpine
     logging: *swi-logging
     # The wrapper command below replaces the image's own switch to the redis user, so run as it
-    # explicitly. The ACL file (it holds the password) is written to a private RAM /tmp.
+    # explicitly. The ACL file is written to a private RAM /tmp and holds hashes, not passwords.
     user: redis
     read_only: true
     cap_drop: [ALL]
     deploy:
       labels:
         - "traefik.enable=false"
-    command: >
-      sh -c '
-      umask 077 &&
-      echo "user default on >$$REDIS_PASSWORD ~* +@all" > /tmp/users.acl &&
-      exec redis-server --save 60 1 --loglevel warning --aclfile /tmp/users.acl
-      '
+    # One user per service, limited to its own keys and to the commands it sends; `default` is
+    # off. A new command or key prefix in a service needs a change here: Redis refuses it with
+    # NOPERM, which `ACL LOG` records.
+    #   mapproxy  the tiles of MapProxy's Redis caches: <cache name>_<grid>-<z>-<x>-<y>
+    #   metobs    swi-metobs-backend (its README, SWI_METSERVICES_REDIS_USERNAME)
+    #   health    the healthcheck below: PING only and no key, so it needs no password
+    command:
+      - sh
+      - -c
+      - |
+        umask 077
+        sha256() { printf %s "$$1" | sha256sum | cut -d ' ' -f 1; }
+        cat > /tmp/users.acl <<EOF
+        user default off
+        user health on nopass +ping
+        user mapproxy on #$$(sha256 "$$REDIS_MAPPROXY_PASSWORD") ~*_cache_webmercator-* +ping +client|setinfo +multi +exec +get +set +exists +del +ttl +pexpire +memory|usage
+        user metobs on #$$(sha256 "$$REDIS_METOBS_PASSWORD") ~cache:* ~github:* ~spheres:* ~swi:thredds:* +ping +client|setinfo +get +set +setex +del +expire +incrby +decrby +eval
+        EOF
+        exec redis-server --save 60 1 --loglevel warning --aclfile /tmp/users.acl
     volumes:
       - redis_data:/data
       - type: tmpfs
@@ -101,14 +123,16 @@ services:
         tmpfs:
           size: 8388608
     healthcheck:
-      test: ["CMD", "redis-cli", "ping"]
+      test: ["CMD-SHELL", "redis-cli --no-auth-warning --user health --pass none ping | grep -q PONG"]
       interval: 30s
       timeout: 5s
       retries: 3
     environment:
-      REDIS_PASSWORD: ${SWI_REDIS_PWD}
+      REDIS_MAPPROXY_PASSWORD: ${SWI_REDIS_MAPPROXY_PWD:?Variable not set}
+      REDIS_METOBS_PASSWORD: ${SWI_REDIS_METOBS_PWD:?Variable not set}
     networks:
-      - internal
+      redis:
+        aliases: [int-redis]
 
   # ── map-service ─────────────────────────────────────────────────────────
   # MapProxy WMTS server, plus the sea-ice and avalanche cron caching jobs it depends on.
@@ -237,14 +261,15 @@ services:
       # change reaches production through staging and pre-prod like an image bump. Read by
       # swi-mapproxy images with svalbard-watch/swi-mapproxy#35; older ones ignore it.
       - SWI_MAPPROXY_CONFIG_REF=9584d00afac63fac483a904a1a94685958515b60
-      - MAPPROXY_REDIS_HOST=redis
+      - MAPPROXY_REDIS_HOST=int-redis
       - MAPPROXY_REDIS_PORT=6379
-      - MAPPROXY_REDIS_USERNAME=default
-      - MAPPROXY_REDIS_PASSWORD=${SWI_REDIS_PWD}
+      - MAPPROXY_REDIS_USERNAME=mapproxy
+      - MAPPROXY_REDIS_PASSWORD=${SWI_REDIS_MAPPROXY_PWD:?Variable not set}
     networks:
       dokploy-network: {}
       internal:
         aliases: [int-mapproxy]
+      redis: {}
 
   # The four CRON_* jobs are built on swi-cron-base: a Dokploy Schedule runs `run-cron` in the
   # container, one run at a time. A run longer than SWI_CRON_MAX_SECONDS makes the container
@@ -265,7 +290,7 @@ services:
       - SWI_CRON_MAX_SECONDS=${SWI_CRON_SEAICE_MAX_SECONDS:-180}
       - SWI_SEAICE_MONITORING_ENDPOINT=${SWI_SEAICE_MONITORING_ENDPOINT}
     networks:
-      - internal
+      - jobs
 
   CRON_avalanche_cache:
     image: ghcr.io/svalbard-watch/swi-avalanche-caching:0.3.6
@@ -283,7 +308,7 @@ services:
       - SWI_CRON_MAX_SECONDS=${SWI_CRON_AVALANCHE_MAX_SECONDS:-300}
       - SWI_AVALANCHE_MONITORING_ENDPOINT=${SWI_AVALANCHE_MONITORING_ENDPOINT}
     networks:
-      - internal
+      - jobs
 
   # ── met-service ─────────────────────────────────────────────────────────
   # Met observations/forecast API and COG tile server, plus their cron caching jobs.
@@ -373,12 +398,13 @@ services:
       - PORT=${SWI_METOBS_INTERNAL_PORT:-8085}
       - CORS_ALLOWED_ORIGINS=${CORS_ALLOWED_ORIGINS}
       - API_ROOT_PATH=/api
-      # Redis caching (from swi-metobs-backend#13, "AROME-Arctic single-point forecast +
-      # response caching" — still open as of this write. These vars are inert until that
-      # PR merges; harmless to ship ahead of time.
-      - SWI_METSERVICES_REDIS_HOST=${SWI_METSERVICES_REDIS_HOST:-redis}
+      # Response cache and the THREDDS lock. The user name is read by the release with
+      # svalbard-watch/swi-metobs-backend#95; an older image logs in as `default`, is refused, and
+      # falls back to a cache and a lock per process.
+      - SWI_METSERVICES_REDIS_HOST=${SWI_METSERVICES_REDIS_HOST:-int-redis}
       - SWI_METSERVICES_REDIS_PORT=${SWI_METSERVICES_REDIS_PORT:-6379}
-      - SWI_METSERVICES_REDIS_PWD=${SWI_REDIS_PWD}
+      - SWI_METSERVICES_REDIS_USERNAME=metobs
+      - SWI_METSERVICES_REDIS_PWD=${SWI_REDIS_METOBS_PWD:?Variable not set}
       # Legal documents and About-panel data, fetched from GitHub by the backend so visitors
       # never contact GitHub. All optional; unset SWI_LEGAL_REPO serves a neutral placeholder.
       - SWI_LEGAL_REPO=${SWI_LEGAL_REPO:-}
@@ -393,6 +419,7 @@ services:
       dokploy-network: {}
       internal:
         aliases: [int-metobs]
+      redis: {}
 
   met-tilling-api:
     image: ghcr.io/svalbard-watch/swi-titiller:0.1.9
@@ -426,7 +453,7 @@ services:
     environment:
       - API_ROOT_PATH=/tiles/
     networks:
-      - internal
+      - titiler
 
   # Shared response cache in front of titiler (10 min TTL, successful GET/HEAD only).
   # It is the only thing Traefik routes to for the titiler route (/tiles/), and the
@@ -544,6 +571,7 @@ services:
       dokploy-network: {}
       internal:
         aliases: [int-titiler]
+      titiler: {}
 
   # Esri World Imagery (ArcGIS Location Platform) for the frontend's /esri/ tile proxy. Internal
   # only: no Traefik route. The frontend server checks each request (token, own pages, Svalbard
@@ -637,7 +665,7 @@ services:
       retries: 3
       start_period: 10s
     networks:
-      - internal
+      - esri
 
   # Cache met observations from met.no. Prod: cron every 10 minutes via a Dokploy
   # Schedule (`docker exec <container> run-cron`) — DOCKER_CRON keeps this container
@@ -662,7 +690,7 @@ services:
       # svalbard-watch/swi-metobs-caching#62; older images ignore it)
       - SWI_METOBS_MONITORING_ENDPOINT=${SWI_METOBS_MONITORING_ENDPOINT}
     networks:
-      - internal
+      - jobs
 
   # Cache AROME-Arctic weather forecasts. Prod: cron at 01:30, 07:30, 13:30, 19:30 UTC
   # via a Dokploy Schedule, same DOCKER_CRON stay-alive pattern as above.
@@ -682,7 +710,7 @@ services:
       # svalbard-watch/swi-aromearctic-caching#47; older images ignore it)
       - SWI_AAFORECAST_MONITORING_ENDPOINT=${SWI_AAFORECAST_MONITORING_ENDPOINT}
     networks:
-      - internal
+      - jobs
 
   # ── elevation-service ───────────────────────────────────────────────────
 
@@ -1039,6 +1067,7 @@ services:
     networks:
       - dokploy-network
       - internal
+      - esri
 
   # The countdown page, for whoever SWI_ACCESS_RULE keeps out of the app (docs: README "Before
   # the launch"). Its router has the lowest priority and no access rule, so it only gets the
@@ -1210,4 +1239,16 @@ networks:
   dokploy-network:
     external: true
   internal:
+    driver: overlay
+  # `internal: true`: no way out to the internet from this network. Redis and titiler are on no
+  # other one, and need nothing from outside.
+  redis:
+    driver: overlay
+    internal: true
+  titiler:
+    driver: overlay
+    internal: true
+  esri:
+    driver: overlay
+  jobs:
     driver: overlay
