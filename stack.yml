@@ -78,7 +78,7 @@ services:
   # ── shared ──────────────────────────────────────────────────────────────
 
   redis:
-    image: redis:8.12-alpine
+    image: redis:8.12-trixie
     logging: *swi-logging
     # The wrapper command below replaces the image's own switch to the redis user, so run as it
     # explicitly. The ACL file (it holds the password) is written to a private RAM /tmp.
@@ -435,11 +435,12 @@ services:
   # Dokploy only deploys the stack file. `$$` is escaping for a literal `$`.
   # Titiler runs several replicas behind the Swarm VIP, so nginx resolves it through
   # Docker's embedded DNS at request time rather than once at start.
-  # The -slim variant is deliberate: this is a plain proxy cache, and the full image adds the XSLT,
-  # GeoIP and image-filter modules whose libxml2 (CVE-2026-86144, no fixed nginx build yet)
-  # is the only finding the image scan reports.
+  # redis and the nginx services use the Debian variants: the Alpine ones still ship a busybox with
+  # known vulnerabilities that Alpine has already fixed. The Debian nginx image has curl, not wget,
+  # hence the health checks. It also has the XSLT and image-filter modules with their libxml2; no
+  # service here loads them.
   titiler-cache:
-    image: nginx:1.31-alpine-slim
+    image: nginx:1.31-trixie
     logging: *swi-logging
     # The master process starts as root to chown the cache directory and drop to the nginx
     # user for its workers, so keep exactly those capabilities.
@@ -535,7 +536,7 @@ services:
     volumes:
       - titiler-cache:/var/cache/nginx/titiler
     healthcheck:
-      test: ["CMD-SHELL", "wget -q -O /dev/null http://127.0.0.1/nginx-health || exit 1"]
+      test: ["CMD-SHELL", "curl -fsS -o /dev/null http://127.0.0.1/nginx-health || exit 1"]
       interval: 30s
       timeout: 5s
       retries: 3
@@ -553,7 +554,7 @@ services:
   # The key is in the upstream URL (Esri's tile service takes no header), so no log line may
   # contain that URL: a custom access log, and error_log at crit (error lines quote it).
   esri-cache:
-    image: nginx:1.31-alpine-slim
+    image: nginx:1.31-trixie
     logging: *swi-logging
     cap_drop: [ALL]
     cap_add: [CHOWN, SETUID, SETGID, DAC_OVERRIDE, NET_BIND_SERVICE]
@@ -631,7 +632,7 @@ services:
     volumes:
       - esri-cache:/var/cache/nginx/esri
     healthcheck:
-      test: ["CMD-SHELL", "wget -q -O /dev/null http://127.0.0.1/nginx-health || exit 1"]
+      test: ["CMD-SHELL", "curl -fsS -o /dev/null http://127.0.0.1/nginx-health || exit 1"]
       interval: 30s
       timeout: 5s
       retries: 3
@@ -1046,7 +1047,7 @@ services:
   # GitHub Pages hosts the page. nginx fetches it without anything about the visitor, so GitHub
   # only sees this server.
   landing-proxy:
-    image: nginx:1.31-alpine-slim
+    image: nginx:1.31-trixie
     logging: *swi-logging
     cap_drop: [ALL]
     cap_add: [CHOWN, SETUID, SETGID, DAC_OVERRIDE, NET_BIND_SERVICE]
@@ -1171,7 +1172,7 @@ services:
     volumes:
       - landing-cache:/var/cache/nginx/landing
     healthcheck:
-      test: ["CMD-SHELL", "wget -q -O /dev/null http://127.0.0.1/nginx-health || exit 1"]
+      test: ["CMD-SHELL", "curl -fsS -o /dev/null http://127.0.0.1/nginx-health || exit 1"]
       interval: 30s
       timeout: 5s
       retries: 3
