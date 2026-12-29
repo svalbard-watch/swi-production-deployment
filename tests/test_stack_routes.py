@@ -439,6 +439,16 @@ class RoutesTest(unittest.TestCase):
             with self.subTest(path):
                 self.assertEqual(bool(re.search(pattern, path)), expected)
 
+    def test_the_json_of_the_api_is_compressed_and_images_are_not(self):
+        routers, middlewares = public_routers()
+        types = middlewares["swi-compress"]["compress.includedcontenttypes"].split(",")
+        self.assertIn("application/json", types)
+        self.assertFalse([kind for kind in types if kind.startswith("image/")])
+        for name, router in routers.items():
+            with self.subTest(name):
+                self.assertEqual("swi-compress" in router["middlewares"],
+                                 name.startswith(("metobs", "oeapi")))
+
     def test_cors_is_read_only_without_credentials(self):
         routers, middlewares = public_routers({"CORS_ALLOWED_ORIGINS": "https://example.com"})
         cors = {name: options for name, options in middlewares.items()

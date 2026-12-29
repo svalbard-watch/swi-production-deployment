@@ -87,7 +87,7 @@ services:
   # ── shared ──────────────────────────────────────────────────────────────
 
   redis:
-    image: redis:8.12-alpine
+    image: redis:8.12-trixie
     logging: *swi-logging
     # The wrapper command below replaces the image's own switch to the redis user, so run as it
     # explicitly. The ACL file is written to a private RAM /tmp and holds hashes, not passwords.
@@ -138,7 +138,7 @@ services:
   # MapProxy WMTS server, plus the sea-ice and avalanche cron caching jobs it depends on.
 
   mapproxy-server:
-    image: ghcr.io/svalbard-watch/swi-mapproxy:trixie-p3.13-mp8.1.1-0.0.30
+    image: ghcr.io/svalbard-watch/swi-mapproxy:trixie-p3.13-mp8.1.1-0.0.33
     logging: *swi-logging
     cap_drop: [ALL]
     volumes:
@@ -276,7 +276,7 @@ services:
   # unhealthy, and Swarm then replaces it (which ends the stuck job). With 0 (or unset) any
   # overlapping start is unhealthy. See https://github.com/svalbard-watch/swi-cron-base
   CRON_seaice_cache:
-    image: ghcr.io/svalbard-watch/swi-mapcache-seaice:0.3.4
+    image: ghcr.io/svalbard-watch/swi-mapcache-seaice:0.3.5
     logging: *swi-logging
     cap_drop: [ALL]
     deploy:
@@ -293,7 +293,7 @@ services:
       - jobs
 
   CRON_avalanche_cache:
-    image: ghcr.io/svalbard-watch/swi-avalanche-caching:0.3.6
+    image: ghcr.io/svalbard-watch/swi-avalanche-caching:0.3.7
     logging: *swi-logging
     cap_drop: [ALL]
     deploy:
@@ -324,7 +324,7 @@ services:
     # merged. Once it merges and a new image is released, switch this healthcheck to
     # /ready so Swarm's start-first rolling update actually gates on real readiness
     # instead of bare liveness.
-    image: ghcr.io/svalbard-watch/swi-metobs-backend:3.6.6
+    image: ghcr.io/svalbard-watch/swi-metobs-backend:3.6.7
     logging: *swi-logging
     cap_drop: [ALL]
     read_only: true
@@ -361,7 +361,7 @@ services:
         - "traefik.http.middlewares.${SWI_ENV_NAME}-metobs-stripprefix.stripprefix.prefixes=/api"
 
         - "traefik.http.routers.${SWI_ENV_NAME}-metobs.priority=20"
-        - "traefik.http.routers.${SWI_ENV_NAME}-metobs.middlewares=${SWI_ENV_NAME}-swi-source-${SWI_EDGE:-direct},${SWI_ENV_NAME}-swi-sechdrs,${SWI_ENV_NAME}-swi-ratelimit-api-${SWI_EDGE:-direct},${SWI_ENV_NAME}-swi-inflight-api-${SWI_EDGE:-direct},${SWI_ENV_NAME}-${SWI_AUTH_MIDDLEWARE:-swi-open},${SWI_ENV_NAME}-metobs-stripprefix"
+        - "traefik.http.routers.${SWI_ENV_NAME}-metobs.middlewares=${SWI_ENV_NAME}-swi-source-${SWI_EDGE:-direct},${SWI_ENV_NAME}-swi-compress,${SWI_ENV_NAME}-swi-sechdrs,${SWI_ENV_NAME}-swi-ratelimit-api-${SWI_EDGE:-direct},${SWI_ENV_NAME}-swi-inflight-api-${SWI_EDGE:-direct},${SWI_ENV_NAME}-${SWI_AUTH_MIDDLEWARE:-swi-open},${SWI_ENV_NAME}-metobs-stripprefix"
         # Institution networks: same route, higher limits.
         - "traefik.http.routers.${SWI_ENV_NAME}-metobs-inst.rule=Host(`${SWI_FRONTEND_HOST?Variable not set}`) && (${SWI_ACCESS_RULE:-PathPrefix(`/`)}) && (Method(`GET`) || Method(`HEAD`) || Method(`OPTIONS`)) && (PathPrefix(`/api/v3/`) || PathPrefix(`/api/docs`) || Path(`/api/openapi.json`) || Path(`/api/health`)) && (${SWI_INSTITUTION_RULE:-ClientIP(`192.0.2.1`)})"
         - "traefik.http.routers.${SWI_ENV_NAME}-metobs-inst.priority=21"
@@ -369,7 +369,7 @@ services:
         - "traefik.http.routers.${SWI_ENV_NAME}-metobs-inst.tls=true"
         - "traefik.http.routers.${SWI_ENV_NAME}-metobs-inst.tls.certresolver=${TRAEFIK_CERT_RESOLVER-letsencrypt}"
         - "traefik.http.routers.${SWI_ENV_NAME}-metobs-inst.service=${SWI_ENV_NAME}-metobs"
-        - "traefik.http.routers.${SWI_ENV_NAME}-metobs-inst.middlewares=${SWI_ENV_NAME}-swi-source-${SWI_EDGE:-direct},${SWI_ENV_NAME}-swi-sechdrs,${SWI_ENV_NAME}-swi-ratelimit-inst-api,${SWI_ENV_NAME}-swi-inflight-inst-api,${SWI_ENV_NAME}-${SWI_AUTH_MIDDLEWARE:-swi-open},${SWI_ENV_NAME}-metobs-stripprefix"
+        - "traefik.http.routers.${SWI_ENV_NAME}-metobs-inst.middlewares=${SWI_ENV_NAME}-swi-source-${SWI_EDGE:-direct},${SWI_ENV_NAME}-swi-compress,${SWI_ENV_NAME}-swi-sechdrs,${SWI_ENV_NAME}-swi-ratelimit-inst-api,${SWI_ENV_NAME}-swi-inflight-inst-api,${SWI_ENV_NAME}-${SWI_AUTH_MIDDLEWARE:-swi-open},${SWI_ENV_NAME}-metobs-stripprefix"
 
         # Point forecasts, soundings and their NetCDF files: a request that no cache can answer
         # reads MET Norway's server, one at a time, so they get the costly limits.
@@ -379,7 +379,7 @@ services:
         - "traefik.http.routers.${SWI_ENV_NAME}-metobs-costly.tls.certresolver=${TRAEFIK_CERT_RESOLVER-letsencrypt}"
         - "traefik.http.routers.${SWI_ENV_NAME}-metobs-costly.priority=30"
         - "traefik.http.routers.${SWI_ENV_NAME}-metobs-costly.service=${SWI_ENV_NAME}-metobs"
-        - "traefik.http.routers.${SWI_ENV_NAME}-metobs-costly.middlewares=${SWI_ENV_NAME}-swi-source-${SWI_EDGE:-direct},${SWI_ENV_NAME}-swi-sechdrs,${SWI_ENV_NAME}-swi-ratelimit-costly-${SWI_EDGE:-direct},${SWI_ENV_NAME}-swi-inflight-costly-${SWI_EDGE:-direct},${SWI_ENV_NAME}-${SWI_AUTH_MIDDLEWARE:-swi-open},${SWI_ENV_NAME}-metobs-stripprefix"
+        - "traefik.http.routers.${SWI_ENV_NAME}-metobs-costly.middlewares=${SWI_ENV_NAME}-swi-source-${SWI_EDGE:-direct},${SWI_ENV_NAME}-swi-compress,${SWI_ENV_NAME}-swi-sechdrs,${SWI_ENV_NAME}-swi-ratelimit-costly-${SWI_EDGE:-direct},${SWI_ENV_NAME}-swi-inflight-costly-${SWI_EDGE:-direct},${SWI_ENV_NAME}-${SWI_AUTH_MIDDLEWARE:-swi-open},${SWI_ENV_NAME}-metobs-stripprefix"
         # Institution networks: same route, higher limits.
         - "traefik.http.routers.${SWI_ENV_NAME}-metobs-costly-inst.rule=Host(`${SWI_FRONTEND_HOST?Variable not set}`) && (${SWI_ACCESS_RULE:-PathPrefix(`/`)}) && (Method(`GET`) || Method(`HEAD`) || Method(`OPTIONS`)) && PathPrefix(`/api/v3/point-forecast/`) && (${SWI_INSTITUTION_RULE:-ClientIP(`192.0.2.1`)})"
         - "traefik.http.routers.${SWI_ENV_NAME}-metobs-costly-inst.priority=31"
@@ -387,7 +387,7 @@ services:
         - "traefik.http.routers.${SWI_ENV_NAME}-metobs-costly-inst.tls=true"
         - "traefik.http.routers.${SWI_ENV_NAME}-metobs-costly-inst.tls.certresolver=${TRAEFIK_CERT_RESOLVER-letsencrypt}"
         - "traefik.http.routers.${SWI_ENV_NAME}-metobs-costly-inst.service=${SWI_ENV_NAME}-metobs"
-        - "traefik.http.routers.${SWI_ENV_NAME}-metobs-costly-inst.middlewares=${SWI_ENV_NAME}-swi-source-${SWI_EDGE:-direct},${SWI_ENV_NAME}-swi-sechdrs,${SWI_ENV_NAME}-swi-ratelimit-inst-costly,${SWI_ENV_NAME}-swi-inflight-inst-costly,${SWI_ENV_NAME}-${SWI_AUTH_MIDDLEWARE:-swi-open},${SWI_ENV_NAME}-metobs-stripprefix"
+        - "traefik.http.routers.${SWI_ENV_NAME}-metobs-costly-inst.middlewares=${SWI_ENV_NAME}-swi-source-${SWI_EDGE:-direct},${SWI_ENV_NAME}-swi-compress,${SWI_ENV_NAME}-swi-sechdrs,${SWI_ENV_NAME}-swi-ratelimit-inst-costly,${SWI_ENV_NAME}-swi-inflight-inst-costly,${SWI_ENV_NAME}-${SWI_AUTH_MIDDLEWARE:-swi-open},${SWI_ENV_NAME}-metobs-stripprefix"
     healthcheck:
       test: ["CMD-SHELL", "curl -sSf 'http://127.0.0.1:${SWI_METOBS_INTERNAL_PORT:-8085}/health' >/dev/null || exit 1"]
       interval: 60s
@@ -422,7 +422,7 @@ services:
       redis: {}
 
   met-tilling-api:
-    image: ghcr.io/svalbard-watch/swi-titiller:0.1.9
+    image: ghcr.io/svalbard-watch/swi-titiller:0.1.10
     logging: *swi-logging
     cap_drop: [ALL]
     read_only: true
@@ -462,11 +462,12 @@ services:
   # Dokploy only deploys the stack file. `$$` is escaping for a literal `$`.
   # Titiler runs several replicas behind the Swarm VIP, so nginx resolves it through
   # Docker's embedded DNS at request time rather than once at start.
-  # The -slim variant is deliberate: this is a plain proxy cache, and the full image adds the XSLT,
-  # GeoIP and image-filter modules whose libxml2 (CVE-2026-86144, no fixed nginx build yet)
-  # is the only finding the image scan reports.
+  # redis and the nginx services use the Debian variants: the Alpine ones still ship a busybox with
+  # known vulnerabilities that Alpine has already fixed. The Debian nginx image has curl, not wget,
+  # hence the health checks. It also has the XSLT and image-filter modules with their libxml2; no
+  # service here loads them.
   titiler-cache:
-    image: nginx:1.31-alpine-slim
+    image: nginx:1.31-trixie
     logging: *swi-logging
     # The master process starts as root to chown the cache directory and drop to the nginx
     # user for its workers, so keep exactly those capabilities.
@@ -562,7 +563,7 @@ services:
     volumes:
       - titiler-cache:/var/cache/nginx/titiler
     healthcheck:
-      test: ["CMD-SHELL", "wget -q -O /dev/null http://127.0.0.1/nginx-health || exit 1"]
+      test: ["CMD-SHELL", "curl -fsS -o /dev/null http://127.0.0.1/nginx-health || exit 1"]
       interval: 30s
       timeout: 5s
       retries: 3
@@ -581,7 +582,7 @@ services:
   # The key is in the upstream URL (Esri's tile service takes no header), so no log line may
   # contain that URL: a custom access log, and error_log at crit (error lines quote it).
   esri-cache:
-    image: nginx:1.31-alpine-slim
+    image: nginx:1.31-trixie
     logging: *swi-logging
     cap_drop: [ALL]
     cap_add: [CHOWN, SETUID, SETGID, DAC_OVERRIDE, NET_BIND_SERVICE]
@@ -659,7 +660,7 @@ services:
     volumes:
       - esri-cache:/var/cache/nginx/esri
     healthcheck:
-      test: ["CMD-SHELL", "wget -q -O /dev/null http://127.0.0.1/nginx-health || exit 1"]
+      test: ["CMD-SHELL", "curl -fsS -o /dev/null http://127.0.0.1/nginx-health || exit 1"]
       interval: 30s
       timeout: 5s
       retries: 3
@@ -671,7 +672,7 @@ services:
   # Schedule (`docker exec <container> run-cron`) — DOCKER_CRON keeps this container
   # alive between runs instead of exiting after the first pass.
   CRON_metobs_cache:
-    image: ghcr.io/svalbard-watch/swi-metobs-caching:0.4.0
+    image: ghcr.io/svalbard-watch/swi-metobs-caching:0.4.1
     logging: *swi-logging
     cap_drop: [ALL]
     deploy:
@@ -695,7 +696,7 @@ services:
   # Cache AROME-Arctic weather forecasts. Prod: cron at 01:30, 07:30, 13:30, 19:30 UTC
   # via a Dokploy Schedule, same DOCKER_CRON stay-alive pattern as above.
   CRON_AAforecast_cache:
-    image: ghcr.io/svalbard-watch/swi-aromearctic-caching:0.3.0
+    image: ghcr.io/svalbard-watch/swi-aromearctic-caching:0.4.0
     logging: *swi-logging
     cap_drop: [ALL]
     deploy:
@@ -715,7 +716,7 @@ services:
   # ── elevation-service ───────────────────────────────────────────────────
 
   elevation_api:
-    image: ghcr.io/svalbard-watch/swi-elevationapi:1.0.8
+    image: ghcr.io/svalbard-watch/swi-elevationapi:1.0.9
     logging: *swi-logging
     # nginx+uwsgi+supervisor: the master starts as root to drop to an unprivileged
     # user, so keep only those capabilities (port 5000 is unprivileged, so no
@@ -781,7 +782,7 @@ services:
 
         # Apply middlewares
         - "traefik.http.routers.${SWI_ENV_NAME}-oeapi.priority=20"
-        - "traefik.http.routers.${SWI_ENV_NAME}-oeapi.middlewares=${SWI_ENV_NAME}-swi-source-${SWI_EDGE:-direct},${SWI_ENV_NAME}-oeapicors,${SWI_ENV_NAME}-swi-sechdrs,${SWI_ENV_NAME}-swi-ratelimit-api-${SWI_EDGE:-direct},${SWI_ENV_NAME}-swi-inflight-api-${SWI_EDGE:-direct},${SWI_ENV_NAME}-${SWI_AUTH_MIDDLEWARE:-swi-open},${SWI_ENV_NAME}-rewrite-oeapi,${SWI_ENV_NAME}-oeapistrip"
+        - "traefik.http.routers.${SWI_ENV_NAME}-oeapi.middlewares=${SWI_ENV_NAME}-swi-source-${SWI_EDGE:-direct},${SWI_ENV_NAME}-swi-compress,${SWI_ENV_NAME}-oeapicors,${SWI_ENV_NAME}-swi-sechdrs,${SWI_ENV_NAME}-swi-ratelimit-api-${SWI_EDGE:-direct},${SWI_ENV_NAME}-swi-inflight-api-${SWI_EDGE:-direct},${SWI_ENV_NAME}-${SWI_AUTH_MIDDLEWARE:-swi-open},${SWI_ENV_NAME}-rewrite-oeapi,${SWI_ENV_NAME}-oeapistrip"
         # Institution networks: same route, higher limits.
         - "traefik.http.routers.${SWI_ENV_NAME}-oeapi-inst.rule=Host(`${SWI_FRONTEND_HOST?Variable not set}`) && (${SWI_ACCESS_RULE:-PathPrefix(`/`)}) && (Method(`GET`) || Method(`HEAD`) || Method(`OPTIONS`)) && PathRegexp(`^/oeapi/v1/(svalbard|lookup)$$`) && (${SWI_INSTITUTION_RULE:-ClientIP(`192.0.2.1`)})"
         - "traefik.http.routers.${SWI_ENV_NAME}-oeapi-inst.priority=21"
@@ -789,7 +790,7 @@ services:
         - "traefik.http.routers.${SWI_ENV_NAME}-oeapi-inst.tls=true"
         - "traefik.http.routers.${SWI_ENV_NAME}-oeapi-inst.tls.certresolver=${TRAEFIK_CERT_RESOLVER-letsencrypt}"
         - "traefik.http.routers.${SWI_ENV_NAME}-oeapi-inst.service=${SWI_ENV_NAME}-oeapi"
-        - "traefik.http.routers.${SWI_ENV_NAME}-oeapi-inst.middlewares=${SWI_ENV_NAME}-swi-source-${SWI_EDGE:-direct},${SWI_ENV_NAME}-oeapicors,${SWI_ENV_NAME}-swi-sechdrs,${SWI_ENV_NAME}-swi-ratelimit-inst-api,${SWI_ENV_NAME}-swi-inflight-inst-api,${SWI_ENV_NAME}-${SWI_AUTH_MIDDLEWARE:-swi-open},${SWI_ENV_NAME}-rewrite-oeapi,${SWI_ENV_NAME}-oeapistrip"
+        - "traefik.http.routers.${SWI_ENV_NAME}-oeapi-inst.middlewares=${SWI_ENV_NAME}-swi-source-${SWI_EDGE:-direct},${SWI_ENV_NAME}-swi-compress,${SWI_ENV_NAME}-oeapicors,${SWI_ENV_NAME}-swi-sechdrs,${SWI_ENV_NAME}-swi-ratelimit-inst-api,${SWI_ENV_NAME}-swi-inflight-inst-api,${SWI_ENV_NAME}-${SWI_AUTH_MIDDLEWARE:-swi-open},${SWI_ENV_NAME}-rewrite-oeapi,${SWI_ENV_NAME}-oeapistrip"
     healthcheck:
       test: ["CMD-SHELL", "curl -sSf 'http://127.0.0.1:5000/v1/svalbard?locations=78.22,15.62' >/dev/null || exit 1"]
       interval: 60s
@@ -848,6 +849,10 @@ services:
         - "traefik.http.middlewares.${SWI_ENV_NAME}-swi-gate.basicauth.users=${SWI_BASICAUTH_USERS:-swi:$$apr1$$invalid$$invalidinvalidinvalid.}"
         - "traefik.http.middlewares.${SWI_ENV_NAME}-swi-gate.basicauth.removeheader=true"
         - "traefik.http.middlewares.${SWI_ENV_NAME}-swi-open.headers.customrequestheaders.X-Swi-Gate=open"
+
+        # The backends answer plain JSON. Only text is listed: images are compressed already, and an
+        # answer that arrives compressed (the wind files) passes through unchanged.
+        - "traefik.http.middlewares.${SWI_ENV_NAME}-swi-compress.compress.includedcontenttypes=application/json,application/geo+json,text/html"
 
         # Security headers shared by all public routers. HSTS defaults to six months;
         # SWI_HSTS_SECONDS=0 omits the STS header (Traefik's behaviour), e.g. local dev with the
@@ -1075,7 +1080,7 @@ services:
   # GitHub Pages hosts the page. nginx fetches it without anything about the visitor, so GitHub
   # only sees this server.
   landing-proxy:
-    image: nginx:1.31-alpine-slim
+    image: nginx:1.31-trixie
     logging: *swi-logging
     cap_drop: [ALL]
     cap_add: [CHOWN, SETUID, SETGID, DAC_OVERRIDE, NET_BIND_SERVICE]
@@ -1200,7 +1205,7 @@ services:
     volumes:
       - landing-cache:/var/cache/nginx/landing
     healthcheck:
-      test: ["CMD-SHELL", "wget -q -O /dev/null http://127.0.0.1/nginx-health || exit 1"]
+      test: ["CMD-SHELL", "curl -fsS -o /dev/null http://127.0.0.1/nginx-health || exit 1"]
       interval: 30s
       timeout: 5s
       retries: 3
