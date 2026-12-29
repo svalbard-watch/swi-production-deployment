@@ -114,7 +114,7 @@ services:
   # MapProxy WMTS server, plus the sea-ice and avalanche cron caching jobs it depends on.
 
   mapproxy-server:
-    image: ghcr.io/svalbard-watch/swi-mapproxy:trixie-p3.13-mp8.1.1-0.0.30
+    image: ghcr.io/svalbard-watch/swi-mapproxy:trixie-p3.13-mp8.1.1-0.0.33
     logging: *swi-logging
     cap_drop: [ALL]
     volumes:
@@ -251,7 +251,7 @@ services:
   # unhealthy, and Swarm then replaces it (which ends the stuck job). With 0 (or unset) any
   # overlapping start is unhealthy. See https://github.com/svalbard-watch/swi-cron-base
   CRON_seaice_cache:
-    image: ghcr.io/svalbard-watch/swi-mapcache-seaice:0.3.4
+    image: ghcr.io/svalbard-watch/swi-mapcache-seaice:0.3.5
     logging: *swi-logging
     cap_drop: [ALL]
     deploy:
@@ -268,7 +268,7 @@ services:
       - internal
 
   CRON_avalanche_cache:
-    image: ghcr.io/svalbard-watch/swi-avalanche-caching:0.3.6
+    image: ghcr.io/svalbard-watch/swi-avalanche-caching:0.3.7
     logging: *swi-logging
     cap_drop: [ALL]
     deploy:
@@ -299,7 +299,7 @@ services:
     # merged. Once it merges and a new image is released, switch this healthcheck to
     # /ready so Swarm's start-first rolling update actually gates on real readiness
     # instead of bare liveness.
-    image: ghcr.io/svalbard-watch/swi-metobs-backend:3.6.6
+    image: ghcr.io/svalbard-watch/swi-metobs-backend:3.6.7
     logging: *swi-logging
     cap_drop: [ALL]
     read_only: true
@@ -395,7 +395,7 @@ services:
         aliases: [int-metobs]
 
   met-tilling-api:
-    image: ghcr.io/svalbard-watch/swi-titiller:0.1.9
+    image: ghcr.io/svalbard-watch/swi-titiller:0.1.10
     logging: *swi-logging
     cap_drop: [ALL]
     read_only: true
@@ -644,7 +644,7 @@ services:
   # Schedule (`docker exec <container> run-cron`) — DOCKER_CRON keeps this container
   # alive between runs instead of exiting after the first pass.
   CRON_metobs_cache:
-    image: ghcr.io/svalbard-watch/swi-metobs-caching:0.4.0
+    image: ghcr.io/svalbard-watch/swi-metobs-caching:0.4.1
     logging: *swi-logging
     cap_drop: [ALL]
     deploy:
@@ -668,7 +668,7 @@ services:
   # Cache AROME-Arctic weather forecasts. Prod: cron at 01:30, 07:30, 13:30, 19:30 UTC
   # via a Dokploy Schedule, same DOCKER_CRON stay-alive pattern as above.
   CRON_AAforecast_cache:
-    image: ghcr.io/svalbard-watch/swi-aromearctic-caching:0.3.0
+    image: ghcr.io/svalbard-watch/swi-aromearctic-caching:0.4.0
     logging: *swi-logging
     cap_drop: [ALL]
     deploy:
@@ -688,7 +688,7 @@ services:
   # ── elevation-service ───────────────────────────────────────────────────
 
   elevation_api:
-    image: ghcr.io/svalbard-watch/swi-elevationapi:1.0.8
+    image: ghcr.io/svalbard-watch/swi-elevationapi:1.0.9
     logging: *swi-logging
     # nginx+uwsgi+supervisor: the master starts as root to drop to an unprivileged
     # user, so keep only those capabilities (port 5000 is unprivileged, so no
