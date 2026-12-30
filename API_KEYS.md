@@ -19,7 +19,8 @@ values are in Dokploy's environment, one per environment (production, pre-prod).
 
 | Secret | Used by | What it gives access to | Owner | Expires | Last changed |
 |---|---|---|---|---|---|
-| `SWI_REDIS_PWD` | `redis`, `mapproxy-server`, `met-public-api` | The cache of this stack | _fill in_ | never | _fill in_ |
+| `SWI_REDIS_MAPPROXY_PWD` | `redis`, `mapproxy-server` | The map tiles in this stack's Redis | _fill in_ | never | _fill in_ |
+| `SWI_REDIS_METOBS_PWD` | `redis`, `met-public-api` | The API's cache in this stack's Redis | _fill in_ | never | _fill in_ |
 | `SWI_METOBS_HOLFUY_API_KEY` | `CRON_metobs_cache` | Holfuy station data | _fill in_ | _fill in_ | _fill in_ |
 | `SWI_METOBS_FROST_API_KEY` | `CRON_metobs_cache` | MET Norway's Frost API | _fill in_ | _fill in_ | _fill in_ |
 | `SWI_ESRI_API_KEY` | `esri-cache` | World Imagery tiles (details below) | _fill in_ | at most 1 year, see the table below | _fill in_ |
@@ -34,7 +35,7 @@ Rules:
 - **Change a secret when someone who could read it leaves**, when it may have been seen (a log, a
   screenshot, a chat), and before it expires. Then update its line here.
 - **Order:** make the new one, put it in Dokploy, redeploy, check, then revoke the old one. Services
-  read `SWI_REDIS_PWD` when they start, so `redis` and the services that use it change together.
+  read the `SWI_REDIS_*_PWD` passwords when they start, so `redis` and the service that uses one change together.
 - **A different value in each environment**, so that a leak in pre-prod does not open production.
 - **`SWI_GITHUB_TOKEN`:** a fine-grained token with read access to public repositories only, no other
   permission, and an expiry date. The backend works without it, with fewer requests an hour.
@@ -73,5 +74,5 @@ reaches a browser and is kept out of its logs.
 `openssl rand -base64 32`), different per environment. The frontend signs the short-lived tile
 tokens it gives its own pages with it. Changing it only makes open pages fetch a new token.
 
-Not a third-party key: `SWI_REDIS_PWD` is just this stack's own `redis` password - any
+Not a third-party key: `SWI_REDIS_MAPPROXY_PWD` and `SWI_REDIS_METOBS_PWD` are the passwords of this stack's own Redis users - any
 strong string works, nothing to request.

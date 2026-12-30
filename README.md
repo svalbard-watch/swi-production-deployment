@@ -117,6 +117,30 @@ project). `frontend` defaults to 1 (`SWI_FRONTEND_REPLICAS`). `elevation_api` al
 1 - it's already minimal in both environments, nothing to override. These replace the
 former single `SWI_SERVICE_REPLICAS`, which is no longer read.
 
+### Networks
+
+Each service is only on the networks it needs, so one that is taken over cannot reach the others.
+`tests/test_stack_networks.py` holds the full list.
+
+| Network | Services | Why |
+|---|---|---|
+| `dokploy-network` | the services with a public route, and Traefik | Public traffic. Shared with everything else on the server |
+| `internal` | `frontend`, `mapproxy-server`, `met-public-api`, `titiler-cache`, `elevation_api` | The frontend server's own requests, by the `int-*` names |
+| `redis` | `redis`, `mapproxy-server`, `met-public-api` | The cache. No way out to the internet |
+| `titiler` | `met-tilling-api`, `titiler-cache` | Tiles only leave through the cache. No way out to the internet |
+| `esri` | `esri-cache`, `frontend` | The Esri key stays behind the frontend's checks |
+| `jobs` | the `CRON_*` jobs | They only fetch from the internet, and pass their data on through volumes |
+
+Redis has one user per service (`mapproxy`, `metobs`), each with its own password, key prefixes and
+commands; the `default` user is off. The rules are in the `redis` service of `stack.yml`. When a new
+image starts to use another command or prefix, Redis refuses it and the service works without that
+cache entry. There is no admin user on purpose. To look inside Redis (`ACL LOG` lists what was
+refused), add a line such as `user admin on >a-temporary-password ~* +@all` to the ACL block,
+deploy, and take it out again afterwards.
+
+On the server, `docker network inspect dokploy-network` lists what else is attached to the shared
+network. No database belongs there.
+
 ### Stack name (Dokploy app name) limit
 
 Swarm names every service `<stack name>_<service name>` and rejects names over 63 characters
