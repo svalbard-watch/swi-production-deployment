@@ -138,7 +138,7 @@ services:
   # MapProxy WMTS server, plus the sea-ice and avalanche cron caching jobs it depends on.
 
   mapproxy-server:
-    image: ghcr.io/svalbard-watch/swi-mapproxy:trixie-p3.13-mp8.1.1-0.0.33
+    image: ghcr.io/svalbard-watch/swi-mapproxy:trixie-p3.13-mp8.1.1-0.0.34
     logging: *swi-logging
     cap_drop: [ALL]
     volumes:
@@ -293,7 +293,7 @@ services:
       - jobs
 
   CRON_avalanche_cache:
-    image: ghcr.io/svalbard-watch/swi-avalanche-caching:0.3.7
+    image: ghcr.io/svalbard-watch/swi-avalanche-caching:0.3.8
     logging: *swi-logging
     cap_drop: [ALL]
     deploy:
@@ -696,7 +696,7 @@ services:
   # Cache AROME-Arctic weather forecasts. Prod: cron at 01:30, 07:30, 13:30, 19:30 UTC
   # via a Dokploy Schedule, same DOCKER_CRON stay-alive pattern as above.
   CRON_AAforecast_cache:
-    image: ghcr.io/svalbard-watch/swi-aromearctic-caching:0.4.0
+    image: ghcr.io/svalbard-watch/swi-aromearctic-caching:0.4.1
     logging: *swi-logging
     cap_drop: [ALL]
     deploy:
@@ -813,7 +813,7 @@ services:
   # swi-gate (basic auth, staging) and swi-open (no-op, production default).
 
   frontend:
-    image: ghcr.io/svalbard-watch/swi-frontend:2.18.0
+    image: ghcr.io/svalbard-watch/swi-frontend:2.19.0
     logging: *swi-logging
     cap_drop: [ALL]
     read_only: true
