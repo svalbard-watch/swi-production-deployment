@@ -1069,6 +1069,8 @@ services:
       # the public router drops the visitor-address header (umani-production-deployment).
       - NUXT_UMAMI_HOST=${NUXT_UMAMI_HOST:-}
       - NUXT_UMAMI_SCRIPT_NAME=${NUXT_UMAMI_SCRIPT_NAME:-}
+      # Variable to set the canonical link of the app
+      - NUXT_SITE_URL=https://${SWI_FRONTEND_HOST?Variable not set}
     networks:
       - dokploy-network
       - internal
