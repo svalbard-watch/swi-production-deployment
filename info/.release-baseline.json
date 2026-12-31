@@ -1,13 +1,15 @@
 {
-  "release": "2.0.9",
+  "release": "3.0.0",
   "components": {
-    "swi-mapproxy": "trixie-p3.13-mp6.0.1-0.0.12",
-    "swi-mapcache-seaice": "0.0.10",
-    "swi-avalanche-caching": "0.0.3",
-    "swi-metobs-backend": "3.0.6",
-    "swi-titiller": "0.0.3",
-    "swi-metobs-caching": "0.0.3",
-    "swi-aromearctic-caching": "0.0.6",
-    "swi-elevationapi": "0.0.1"
-  }
+    "swi-mapproxy": "trixie-p3.13-mp8.1.1-0.0.30",
+    "swi-mapcache-seaice": "0.3.3",
+    "swi-avalanche-caching": "0.3.5",
+    "swi-metobs-backend": "3.6.6",
+    "swi-titiller": "0.1.8",
+    "swi-metobs-caching": "0.3.4",
+    "swi-aromearctic-caching": "0.3.0",
+    "swi-elevationapi": "1.0.7",
+    "swi-frontend": "2.16.0"
+  },
+  "prerelease": true
 }

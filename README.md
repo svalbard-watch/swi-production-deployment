@@ -59,7 +59,7 @@ docker stack ps swi
 Everything is on one host, split by path:
 
 - App: `https://portal.localhost/`
-- MapProxy: `https://portal.localhost/mapserver/`
+- MapProxy: `https://portal.localhost/mapserver/wmts/1.0.0/WMTSCapabilities.xml`
 - Met observations API: `https://portal.localhost/api/health` and `/api/docs`; the data is
   under `/api/v3/`
 - Titiller (tiles): `https://portal.localhost/tiles/health`
@@ -117,6 +117,30 @@ project). `frontend` defaults to 1 (`SWI_FRONTEND_REPLICAS`). `elevation_api` al
 1 - it's already minimal in both environments, nothing to override. These replace the
 former single `SWI_SERVICE_REPLICAS`, which is no longer read.
 
+### Networks
+
+Each service is only on the networks it needs, so one that is taken over cannot reach the others.
+`tests/test_stack_networks.py` holds the full list.
+
+| Network | Services | Why |
+|---|---|---|
+| `dokploy-network` | the services with a public route, and Traefik | Public traffic. Shared with everything else on the server |
+| `internal` | `frontend`, `mapproxy-server`, `met-public-api`, `titiler-cache`, `elevation_api` | The frontend server's own requests, by the `int-*` names |
+| `redis` | `redis`, `mapproxy-server`, `met-public-api` | The cache. No way out to the internet |
+| `titiler` | `met-tilling-api`, `titiler-cache` | Tiles only leave through the cache. No way out to the internet |
+| `esri` | `esri-cache`, `frontend` | The Esri key stays behind the frontend's checks |
+| `jobs` | the `CRON_*` jobs | They only fetch from the internet, and pass their data on through volumes |
+
+Redis has one user per service (`mapproxy`, `metobs`), each with its own password, key prefixes and
+commands; the `default` user is off. The rules are in the `redis` service of `stack.yml`. When a new
+image starts to use another command or prefix, Redis refuses it and the service works without that
+cache entry. There is no admin user on purpose. To look inside Redis (`ACL LOG` lists what was
+refused), add a line such as `user admin on >a-temporary-password ~* +@all` to the ACL block,
+deploy, and take it out again afterwards.
+
+On the server, `docker network inspect dokploy-network` lists what else is attached to the shared
+network. No database belongs there.
+
 ### Stack name (Dokploy app name) limit
 
 Swarm names every service `<stack name>_<service name>` and rejects names over 63 characters
@@ -150,6 +174,28 @@ Each job also calls a heartbeat URL after a successful run, so a monitoring serv
 when the runs stop, even if a failed run leaves the old data online: `SWI_METOBS_MONITORING_ENDPOINT`,
 `SWI_AAFORECAST_MONITORING_ENDPOINT`, `SWI_AVALANCHE_MONITORING_ENDPOINT` and
 `SWI_SEAICE_MONITORING_ENDPOINT`. Unset, the job runs without one.
+
+Create one monitor per job and per environment, and put its URL in the Dokploy variables. In Cronitor (now
+Monitor.io) or OneUptime, make it a cron job monitor with the schedule set in Dokploy (UTC). In another
+service, use a check that expects a call at that interval. Settings that alert on the first bad run:
+
+| Monitor | Schedule | Grace time | What the job reports |
+|---|---|---|---|
+| observations (`CRON_metobs_cache`) | every 10 minutes | 20 minutes | success, when a run reached at least one station (from the release with svalbard-watch/swi-metobs-caching#63) |
+| AROME forecast (`CRON_AAforecast_cache`) | 01:30, 07:30, 13:30, 19:30 UTC | 1 hour | success, when a run wrote every product |
+| avalanche (`CRON_avalanche_cache`) | daily | 1 hour | start, then success or failure |
+| sea ice (`CRON_seaice_cache`) | as in Dokploy | 1 hour | start, then success or failure; an older chart than the latest one due is a failure |
+
+- **Avalanche and sea ice** report starts and failures only to Cronitor and OneUptime, from the releases
+  with svalbard-watch/swi-avalanche-caching#62 and svalbard-watch/swi-mapcache-seaice#42. Before those, do
+  not set the avalanche URL: a monitoring service that is down stops the job. Any other service gets
+  successes only, so the missing call raises the alert.
+- **OneUptime:** the Cron Job monitor needs a version with OneUptime/oneuptime#12127. Without it, use an
+  Incoming Request monitor, which gets the successes.
+- **Sea ice:** charts come out on weekdays at 15:00 UTC. Schedule a run after the chart is normally out. A
+  weekday without a chart, such as a public holiday, raises an alert although the job works.
+- **Alerts** go to at least two people. Test each monitor once: pause its schedule in Dokploy, wait for
+  the alert, then start the schedule again.
 
 To see a stuck job: `docker service ps <stack>_CRON_metobs_cache` shows the replaced tasks, and
 `docker inspect` on the container shows the healthcheck message (for example "run active for 640s, longer
@@ -209,6 +255,25 @@ exception: they go through the `mapproxy-revalidate` router, which leaves MapPro
 headers in place. That needs a `swi-mapproxy` image that sends `Cache-Control: no-cache`
 and an `ETag` for them; an older one lets browsers keep them for 72 hours.
 
+### Public paths
+
+Traefik only passes `GET`, `HEAD` and `OPTIONS` requests to the services, and only on these paths.
+Anything else under `/mapserver/`, `/tiles/`, `/oeapi/` or `/api/v3/` gets a 404 (the `swi-refuse`
+router). A service that is down also answers 404 on its paths, except `/api/v3/` (502).
+
+| Service | Paths |
+|---|---|
+| MapProxy | `/mapserver/wmts/...`, `/mapserver/service` (also `ows`, `wms`), `/mapserver/metadata/<layer>/legend.html` and `.json` |
+| Titiler | `/tiles/tiles/WebMercatorQuad/{z}/{x}/{y}`, `/tiles/point/{lon},{lat}`, `/tiles/health`, `/tiles/openapi.json` |
+| Elevation | `/oeapi/v1/svalbard`, `/oeapi/v1/lookup` |
+| Met observations | `/api/v3/...`, `/api/docs`, `/api/openapi.json`, `/api/health` |
+
+A new endpoint outside these paths needs a change to its router's rule in `stack.yml`, and a line in
+`PublicPathsTest` (`tests/test_stack_routes.py`).
+
+In QGIS, add the WMTS as `https://<host>/mapserver/wmts/1.0.0/WMTSCapabilities.xml`. Tiles asked for
+through `/mapserver/service` count towards the lower WMS limit below.
+
 ### Rate limits
 
 Every public route is limited per visitor (an IPv4 address or an IPv6 /64), with 429 above the
@@ -218,6 +283,7 @@ limit. The defaults are sized for about 60 students working behind one address:
 |---|---|---|---|---|---|
 | tiles | `/mapserver/`, `/tiles/` | 300 | 6000 | 1000 (titiler) | `SWI_RATELIMIT_TILES`, `SWI_INFLIGHT_TILES` |
 | api | `/api/v3/`, `/oeapi/` | 60 | 600 | 200 | `SWI_RATELIMIT`, `SWI_INFLIGHT_API` |
+| costly | `/api/v3/point-forecast/` (forecasts, soundings, NetCDF), WMS (`/mapserver/service`) | 10 | 300 | 100 | `SWI_RATELIMIT_COSTLY`, `SWI_INFLIGHT_COSTLY` |
 | app | the frontend | 200 | 6000 | - | `SWI_RATELIMIT_APP` |
 | umami | `/_umami/api/send` | 10 | 120 | - | `SWI_RATELIMIT_UMAMI` |
 | esri | `/esri/` (World Imagery tiles) | 20 | 400 | - | `SWI_RATELIMIT_ESRI` |
@@ -409,6 +475,12 @@ by themselves, while those by `github-actions[bot]` wait for someone to approve 
 The App also writes the image gate comment and the replies to PR commands. When its token
 cannot be made (fork and Dependabot PRs get no secrets), the built-in token writes them, as
 `github-actions[bot]`.
+
+**Dependabot pull requests.** They update the workflows' actions and always open against `main`,
+where the smoke test refuses them as long as a staging promotion is open. Merge them into the
+current cycle instead: on GitHub, **Edit** next to the title, and choose `staging/X.Y.Z` as the
+base. They reach `main` with the release. Do not point Dependabot at `pre-prod`: every merge there
+creates a release candidate.
 
 See `.github/workflows/` for the workflows implementing each step, and
 `traefik-testing/readme.md` for how to exercise the stack locally before relying on the

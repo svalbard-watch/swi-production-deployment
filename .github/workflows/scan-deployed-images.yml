@@ -134,7 +134,7 @@ jobs:
         id: app
         if: github.event_name == 'pull_request'
         continue-on-error: true # fork and Dependabot PRs get no secrets: the built-in token posts instead
-        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
         with:
           client-id: ${{ vars.SWI_APP_CLIENT_ID }}
           private-key: ${{ secrets.SWI_APP_PRIVATE_KEY }}
@@ -142,7 +142,7 @@ jobs:
           permission-pull-requests: write
 
       - name: Download the scan reports
-        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           pattern: trivy-*
           path: reports
