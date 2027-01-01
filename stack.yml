@@ -1064,6 +1064,7 @@ services:
       - NUXT_PUBLIC_OPERATOR_URL=${NUXT_PUBLIC_OPERATOR_URL:-}
       - NUXT_PUBLIC_OPERATOR_LOGO=${NUXT_PUBLIC_OPERATOR_LOGO:-}
       - NUXT_PUBLIC_OPERATOR_LOGO_DARK=${NUXT_PUBLIC_OPERATOR_LOGO_DARK:-}
+      - NUXT_PUBLIC_IDENTITY=${NUXT_PUBLIC_IDENTITY:-generic}
       - NUXT_PUBLIC_ANALYTICS_WEBSITE_ID=${NUXT_PUBLIC_ANALYTICS_WEBSITE_ID:-}
       # Umami's internal address on dokploy-network (http://swi-umami:3000), not its public URL:
       # the public router drops the visitor-address header (umani-production-deployment).
