@@ -1,8 +1,8 @@
 {
   "release": "3.0.0",
   "release_name": "Little Auk",
-  "release_date": "2026-12-31",
-  "prerelease_type": "alpha3",
+  "release_date": "2027-01-01",
+  "prerelease_type": "alpha4",
   "components": {
     "swi-mapproxy": {
       "url": "https://github.com/svalbard-watch/swi-mapproxy",
@@ -38,7 +38,7 @@
     },
     "swi-frontend": {
       "url": "https://github.com/svalbard-watch/swi-frontend",
-      "version": "2.19.0"
+      "version": "2.20.0"
     }
   }
 }
